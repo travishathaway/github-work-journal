@@ -9,6 +9,7 @@ checks the numbers, writes summaries, and renders every report.
 """
 import datetime as dt
 import json
+import os
 import random
 import re
 import shutil
@@ -153,10 +154,21 @@ def main():
     out = Path(sys.argv[1]) if len(sys.argv) > 1 else Path(tempfile.mkdtemp())
     if out.exists():
         shutil.rmtree(out)
-    gj.main(["-j", str(out), "init", "--user", USER, "--org", "acme", "--org", "acme-labs",
-             "--org", "opensrc", "--timezone", "Europe/Berlin"])
-    j = gj.Journal(out)
-    assert j.orgs == ["acme", "acme-labs", "opensrc"]
+    gj.main(["init", "-d", str(out), "--user", USER, "--timezone", "Europe/Berlin", "--profile", "acme",
+             "--org", "acme", "--org", "acme-labs", "--org", "opensrc"])
+    store = gj.Store(out)
+    j = store.journal("acme")
+    pj = out / "acme"  # the profile's folder inside the data directory
+    assert j.orgs == ["acme", "acme-labs", "opensrc"] and j.user == USER and j.root == pj.resolve()
+    # data directory resolution and a missing data directory
+    os.environ["GHJOURNAL_DATA_DIR"] = str(out)
+    assert gj.default_data_dir() == out
+    del os.environ["GHJOURNAL_DATA_DIR"]
+    try:
+        gj.main(["status", "-d", str(out / "nope")])
+        raise AssertionError("status on a missing data directory must fail")
+    except SystemExit as e:
+        assert "no ghjournal data directory" in str(e)
 
     # calendar rules
     assert len(gj.weeks_in_year(2026)) == 53
@@ -219,14 +231,14 @@ def main():
              "growth": ["Took on design reviews for the auth migration"]}
         assert not gj.validate_summary("quarter", s)
         Path(out / "q.json").write_text(json.dumps(s))
-        gj.main(["-j", str(out), "set-summary", "--quarter", q, "--file", str(out / "q.json")])
+        gj.main(["set-summary", "-d", str(out), "-p", "acme", "--quarter", q, "--file", str(out / "q.json")])
     ys = {"headline": "2026: from fixing outages to preventing them",
           "narrative": "Over 2026 the focus shifted from firefighting to prevention.",
           "accomplishments": [{"title": "Payments reliability program", "detail": "Retry, timeout and alerting work."}],
           "quarters": {"Q1": "Stabilised payments", "Q2": "Auth migration", "Q3": "Holiday dip, infra cleanup", "Q4": "Scaling reviews"},
           "themes": ["reliability", "mentoring"]}
     Path(out / "y.json").write_text(json.dumps(ys))
-    gj.main(["-j", str(out), "set-summary", "--year", "2026", "--file", str(out / "y.json")])
+    gj.main(["set-summary", "-d", str(out), "-p", "acme", "--year", "2026", "--file", str(out / "y.json")])
     (out / "q.json").unlink()
     (out / "y.json").unlink()
 
@@ -237,16 +249,63 @@ def main():
     assert "COMMENT THREADS" in dw and "said:" in dw
 
     plotly = sys.argv[2] if len(sys.argv) > 2 else None
-    args = ["-j", str(out), "render", "--all", "2026"] + (["--plotly-src", plotly] if plotly else [])
-    gj.main(args)
-    html_files = list(out.rglob("*.html"))
-    assert len(html_files) == 52 + 4 + 1 + 2, len(html_files)  # weeks W01-W52, 4 quarters, year, reports/index.html, root redirect
-    idx = (out / "reports/index.html").read_text()
+    args = ["render", "-d", str(out), "--all", "2026"] + (["--plotly-src", plotly] if plotly else [])
+    gj.main(args)  # one profile: chosen automatically
+    html_files = list(pj.rglob("*.html"))
+    assert len(html_files) == 52 + 4 + 1 + 1, len(html_files)  # weeks W01-W52, 4 quarters, year, reports/index.html
+    idx = (pj / "reports/index.html").read_text()
     assert "2026 in review" in idx and "weekly/2026-W51.html" in idx and "quarterly/2026-Q4.html" in idx
-    assert "reports/index.html" in (out / "index.html").read_text()
-    assert 'href="../index.html"' in (out / "reports/weekly/2026-W51.html").read_text()  # "All reports" -> reports/index.html
-    page = (out / "reports/weekly/2026-W51.html").read_text()
+    assert 'href="../index.html"' in (pj / "reports/weekly/2026-W51.html").read_text()  # "All reports"
+    assert 'href="../../index.html"' in idx  # "All profiles" -> <data dir>/index.html
+    page = (pj / "reports/weekly/2026-W51.html").read_text()
     assert "Reduces failed payments" in page and "@" not in re.sub(r"<(script|style).*?</\1>", "", page, flags=re.S)
+    assert "acme · Weekly report" in page
+    root = (out / "index.html").read_text()
+    assert "acme/reports/index.html" in root and "2026 in review" in root
+    assert not (out / "data").exists() and not (out / "reports").exists(), "data must live inside profile folders"
+
+    # a second profile has its own scope, data and reports; choosing is explicit
+    gj.main(["profile", "add", "side", "-d", str(out), "--repo", "opensrc/parser", "--title", "Side project"])
+    side = gj.Store(out).journal("side")
+    assert side.repos == ["opensrc/parser"] and side.orgs == [] and side.title == "Side project"
+    for w in ("2026-W50", "2026-W51"):
+        side.save_json(side.week_data(w), gj.collect_week(fake, USER, w, side.orgs, side.repos, side.tz, now))
+    for cmd in (["status"], ["render", "--week", "2026-W51"]):
+        try:
+            gj.main(cmd + ["-d", str(out)])
+            raise AssertionError("must ask which profile to use")
+        except SystemExit as e:
+            assert "several profiles" in str(e), e
+    gj.main(["render", "-d", str(out), "--all-profiles", "--week", "2026-W50..2026-W51"])
+    assert (out / "side/reports/weekly/2026-W51.html").exists() and (out / "side/reports/index.html").exists()
+    side_repos = {x["repo"] for w in ("2026-W50", "2026-W51") for k in ("merged", "reviews", "comment_threads")
+                  for x in side.load_week(w)[k]}
+    assert side_repos <= {"opensrc/parser"}, side_repos
+    assert not (out / "acme/reports/weekly/2026-W50.html").read_text() == (out / "side/reports/weekly/2026-W50.html").read_text()
+    root = (out / "index.html").read_text()
+    assert "acme/reports/index.html" in root and "side/reports/index.html" in root and "Side project" in root
+    assert "Side project" in (out / "side/reports/index.html").read_text()
+    gj.main(["profile", "remove", "side", "-d", str(out)])
+    assert "side" not in gj.Store(out).profiles and (out / "side").exists()
+    gj.main(["render", "-d", str(out), "--week", "2026-W51"])  # back to one profile
+
+    # built-in look by default; `custom_css` inlines a user file (relative to the data directory)
+    assert "--brand-test" not in page
+    cfg = json.loads((out / "config.json").read_text())
+    (out / "themes").mkdir()
+    (out / "themes" / "mine.css").write_text(":root{--accent:#123456;--brand-test:1}\n")
+    (out / "config.json").write_text(json.dumps({**cfg, "custom_css": "themes/mine.css"}))
+    gj.main(["render", "-d", str(out), "--week", "2026-W51"])
+    styled = (pj / "reports/weekly/2026-W51.html").read_text()
+    assert "--brand-test:1" in styled and styled.index("--brand-test") > styled.index("--accent:#257de0")
+    assert "--brand-test:1" in (out / "index.html").read_text()  # root index is styled too
+    (out / "config.json").write_text(json.dumps({**cfg, "custom_css": "themes/missing.css"}))
+    try:
+        gj.main(["render", "-d", str(out), "--week", "2026-W51"])
+        raise AssertionError("a missing custom_css file must be reported")
+    except SystemExit as e:
+        assert "custom_css file not found" in str(e)
+    (out / "config.json").write_text(json.dumps(cfg))
     print(f"ALL TESTS PASSED  ({len(all_weeks)} weeks, {fake.calls} fake API calls) -> {out}")
 
 

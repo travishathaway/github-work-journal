@@ -1,27 +1,34 @@
 #!/usr/bin/env python3
 """
-ghjournal.py - a GitHub work journal: collect weekly activity, store it in a
-journal repository, attach written summaries, and render Plotly HTML reports
-for weeks, quarters and years.
+ghjournal.py - a GitHub work journal: collect weekly activity for named
+profiles (sets of orgs and repos), keep the data in a data directory outside
+the tool, attach written summaries, and render Plotly HTML reports for weeks,
+quarters and years. Every profile gets its own data and its own reports.
 
 Standard library only (Python 3.9+). Charts use plotly.js loaded in the page.
 
-Journal repository layout (created by `init`):
-    journal.json                 config: user, orgs, repos, timezone
-    data/weekly/2026-W51.json    collected activity (+ "summary" once written)
-    data/quarterly/2026-Q4.json  quarterly summary
-    data/yearly/2026.json        year-in-review summary
-    reports/...                  rendered HTML (same layout as data/)
-    reports/index.html           browse page linking every report
-    index.html                   redirects to reports/index.html
+Data directory (default: ./ghjournal-data in the current git repository, or in
+the current directory outside one; override with --data-dir or
+$GHJOURNAL_DATA_DIR). The tool never stores report data anywhere else:
+    config.json                           user, timezone and the profiles
+    index.html                            lists every profile
+    <profile>/data/weekly/2026-W51.json   collected activity (+ "summary" once written)
+    <profile>/data/quarterly/2026-Q4.json quarterly summary
+    <profile>/data/yearly/2026.json       year-in-review summary
+    <profile>/reports/...                 rendered HTML (same layout as data/)
+    <profile>/reports/index.html          browse page linking every report of the profile
 
 Subcommands (run with --help on each for options):
-    init          create journal.json in the journal directory
+    init          create the data directory and config.json
+    profile       add, list or remove profiles (a profile is a set of orgs/repos)
     collect       fetch activity for a week, a range of weeks, or a whole year
     status        show which weeks are collected / summarized / rendered
     digest        compact text of a week, quarter or year for writing summaries
     set-summary   validate and attach a summary JSON to a week, quarter or year
     render        build HTML for a week, quarter, year (or everything in a year)
+
+Commands that read or write a profile take --profile NAME (repeatable) or
+--all-profiles. With exactly one profile it is chosen automatically.
 
 Weeks are ISO weeks (Monday-Sunday) in the configured timezone. A week belongs
 to the quarter and year that contain its Thursday (the ISO rule), so 2026 has
@@ -71,13 +78,38 @@ def log(msg: str) -> None:
 # =========================================================================== #
 # Config and paths
 # =========================================================================== #
-class Journal:
-    def __init__(self, root: Path):
-        self.root = root.resolve()
-        cfg_path = self.root / "journal.json"
-        self.config = json.loads(cfg_path.read_text()) if cfg_path.exists() else {}
+DEFAULT_DATA_DIRNAME = "ghjournal-data"
+PROFILE_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*$")
+GLOBAL_KEYS = ("user", "timezone", "plotly_src", "custom_css")
 
-    # --- config ---
+
+def default_data_dir() -> Path:
+    """$GHJOURNAL_DATA_DIR, else ./ghjournal-data in the current git repository (or directory)."""
+    env = os.environ.get("GHJOURNAL_DATA_DIR")
+    if env:
+        return Path(env).expanduser()
+    try:
+        top = subprocess.run(["git", "rev-parse", "--show-toplevel"], capture_output=True, text=True,
+                             check=True).stdout.strip()
+    except (OSError, subprocess.CalledProcessError):
+        top = ""
+    return Path(top or os.getcwd()) / DEFAULT_DATA_DIRNAME
+
+
+class Journal:
+    """One profile: a set of orgs/repos with its own data/ and reports/ folders."""
+
+    def __init__(self, root: Path, config: dict | None = None, name: str = "", profile_count: int = 1):
+        self.root = Path(root).resolve()
+        self.config = dict(config or {})
+        self.name = name or self.root.name
+        self.profile_count = profile_count
+
+    # --- config (global settings merged with the profile's own) ---
+    @property
+    def title(self) -> str:
+        return self.config.get("title") or self.name
+
     @property
     def user(self) -> str:
         return self.config.get("user", "")
@@ -94,6 +126,11 @@ class Journal:
     def tz(self):
         name = self.config.get("timezone", "UTC")
         return ZoneInfo(name) if ZoneInfo else dt.timezone.utc
+
+    @property
+    def custom_css(self) -> str:
+        """Contents of the optional `custom_css` file (relative paths resolve against the data directory)."""
+        return load_custom_css(self.root.parent, self.config)
 
     @property
     def plotly_src(self) -> str:
@@ -120,8 +157,13 @@ class Journal:
 
     @property
     def index_page(self) -> Path:
-        """The browse page every report links back to."""
+        """The browse page every report of this profile links back to."""
         return self.root / "reports" / "index.html"
+
+    @property
+    def root_index(self) -> Path:
+        """The data directory's page listing every profile."""
+        return self.root.parent / "index.html"
 
     def load_week(self, week: str) -> dict | None:
         p = self.week_data(week)
@@ -132,6 +174,38 @@ class Journal:
         tmp = path.with_suffix(".tmp")
         tmp.write_text(json.dumps(data, indent=2, ensure_ascii=False, default=str) + "\n")
         tmp.replace(path)
+
+
+class Store:
+    """The data directory: config.json plus one folder per profile."""
+
+    def __init__(self, root: Path):
+        self.root = Path(root).expanduser().resolve()
+        self.config_path = self.root / "config.json"
+        self.config = json.loads(self.config_path.read_text()) if self.config_path.exists() else {}
+
+    @property
+    def profiles(self) -> dict:
+        return self.config.setdefault("profiles", {})
+
+    def require(self) -> "Store":
+        if not self.config_path.exists():
+            raise SystemExit(f"no ghjournal data directory at {self.root}\n"
+                             f"create one with: ghjournal init --user LOGIN  (or point to it with --data-dir / "
+                             f"$GHJOURNAL_DATA_DIR)")
+        return self
+
+    def journal(self, name: str) -> Journal:
+        if name not in self.profiles:
+            known = ", ".join(self.profiles) or "none yet"
+            raise SystemExit(f"unknown profile {name!r} (known: {known})")
+        cfg = {k: v for k, v in self.config.items() if k != "profiles"}
+        cfg.update(self.profiles[name])
+        return Journal(self.root / name, cfg, name, len(self.profiles))
+
+    def save(self) -> None:
+        self.root.mkdir(parents=True, exist_ok=True)
+        self.config_path.write_text(json.dumps(self.config, indent=2, ensure_ascii=False) + "\n")
 
 
 # =========================================================================== #
@@ -756,7 +830,7 @@ const v = n => getComputedStyle(document.documentElement).getPropertyValue(n).tr
 const slots = ['--s1','--s2','--s3','--s4'];
 function base(extra){
   const l = {paper_bgcolor:v('--surface'), plot_bgcolor:v('--surface'),
-    font:{family:'system-ui,-apple-system,"Segoe UI",sans-serif', color:v('--ink-2'), size:12},
+    font:{family:v('--font-body')||'system-ui,-apple-system,"Segoe UI",sans-serif', color:v('--ink-2'), size:12},
     margin:{l:44,r:12,t:36,b:36}, bargap:0.35, barcornerradius:4,
     hoverlabel:{bgcolor:v('--surface'), bordercolor:v('--axis'), font:{color:v('--ink')}},
     legend:{orientation:'h', x:0, y:1.02, yanchor:'bottom', traceorder:'normal', font:{color:v('--ink-2'), size:11}},
@@ -836,10 +910,30 @@ __BODY__
 """
 
 
-def page(title: str, nav: str, body: str, charts: list[dict], plotly_src: str, scope: str) -> str:
+def load_custom_css(data_dir: Path, config: dict) -> str:
+    """CSS from the file named by `custom_css` in config.json, or "" for the built-in look.
+
+    The file is inlined after the built-in styles in every page, so it can override the colour
+    variables (--page, --surface, --ink, --accent, --s1..--s4, ...), fonts and spacing, and a single
+    report file keeps its styling when sent on its own. A relative path is resolved against the data
+    directory; a profile may set its own `custom_css`.
+    """
+    name = config.get("custom_css")
+    if not name:
+        return ""
+    path = Path(name).expanduser()
+    if not path.is_absolute():
+        path = data_dir / path
+    if not path.is_file():
+        raise SystemExit(f"custom_css file not found: {path}")
+    return "\n" + path.read_text()
+
+
+def page(title: str, nav: str, body: str, charts: list[dict], plotly_src: str, scope: str,
+         extra_css: str = "") -> str:
     data = json.dumps({"charts": charts}, ensure_ascii=False).replace("</", "<\\/")
     gen = dt.datetime.now().strftime("%d %b %Y %H:%M")
-    return (PAGE.replace("__TITLE__", esc(title)).replace("__CSS__", CSS)
+    return (PAGE.replace("__TITLE__", esc(title)).replace("__CSS__", CSS + extra_css)
             .replace("__PLOTLY__", esc(plotly_src)).replace("__NAV__", nav)
             .replace("__BODY__", body).replace("__GENERATED__", gen)
             .replace("__SCOPE__", esc(scope)).replace("__DATA__", data).replace("__JS__", JS))
@@ -913,7 +1007,7 @@ def render_week(j: Journal, week: str) -> Path:
                        "series": [{"name": label, "values": [c.get(k, 0) for _, c in top], "slot": i}
                                   for i, (k, label, _) in enumerate(CATEGORIES)]})
 
-    B = [f'<p class="eyebrow">Weekly report · {esc(week)}{" · in progress" if d.get("partial") else ""}</p>',
+    B = [f'<p class="eyebrow">{esc(j.title)} · Weekly report · {esc(week)}{" · in progress" if d.get("partial") else ""}</p>',
          f"<h1>{esc(d['user'])}: {esc(fmt_range(since, until))}</h1>",
          f'<p class="sub">{esc(", ".join(d["orgs"] + d["repos"]) or "All public activity")}</p>',
          summary_block(s, "weekly"),
@@ -993,8 +1087,8 @@ def render_week(j: Journal, week: str) -> Path:
         B.append("</section></div>")
 
     out.parent.mkdir(parents=True, exist_ok=True)
-    out.write_text(page(f"{week} · {d['user']}", " · ".join(nav), "\n".join(B), charts,
-                        j.plotly_src, scope_text(d["orgs"], d["repos"])))
+    out.write_text(page(f"{week} · {j.title}", " · ".join(nav), "\n".join(B), charts,
+                        j.plotly_src, scope_text(d["orgs"], d["repos"]), j.custom_css))
     return out
 
 
@@ -1080,7 +1174,7 @@ def render_period(j: Journal, kind: str, label: str, weeks: list[str]) -> Path:
             nav.append(link(rel(out, j.quarter_report(nq)), f"{nq} →"))
 
     title_word = "Quarterly review" if kind == "quarter" else "Year in review"
-    B = [f'<p class="eyebrow">{title_word} · {esc(label)}</p>',
+    B = [f'<p class="eyebrow">{esc(j.title)} · {title_word} · {esc(label)}</p>',
          f"<h1>{esc(user)}: {esc(label.replace('-', ' ') if kind == 'quarter' else label + ' in review')}</h1>",
          f'<p class="sub">{esc(fmt_range(first, last))} · {len(have)} of {len(weeks)} weeks collected'
          f' · {esc(", ".join(orgs + repos) or "all public activity")}</p>',
@@ -1159,8 +1253,8 @@ def render_period(j: Journal, kind: str, label: str, weeks: list[str]) -> Path:
         B.append("</section>")
 
     out.parent.mkdir(parents=True, exist_ok=True)
-    out.write_text(page(f"{label} · {user}", " · ".join(nav), "\n".join(B), charts,
-                        j.plotly_src, scope_text(orgs, repos)))
+    out.write_text(page(f"{label} · {j.title}", " · ".join(nav), "\n".join(B), charts,
+                        j.plotly_src, scope_text(orgs, repos), j.custom_css))
     return out
 
 
@@ -1227,8 +1321,10 @@ def render_index(j: Journal) -> Path:
     def href(p: str) -> str:  # relative to reports/
         return p
 
-    B = [f'<p class="eyebrow">Work journal</p><h1>{esc(j.user or "GitHub")} reports</h1>',
-         f'<p class="sub">{len(years)} yearly · {len(quarters)} quarterly · {len(weekly)} weekly reports</p>',
+    nav = link(rel(out, j.root_index), "All profiles")
+    B = [f'<p class="eyebrow">Work journal · {esc(j.user or "GitHub")}</p><h1>{esc(j.title)} reports</h1>',
+         f'<p class="sub">{len(years)} yearly · {len(quarters)} quarterly · {len(weekly)} weekly reports'
+         f'{(" · " + esc(", ".join(j.orgs + j.repos))) if j.orgs or j.repos else ""}</p>',
          '<div class="browse">',
          '<input id="filter" class="filter" type="search" placeholder="Filter weeks by headline, week or quarter…" '
          'aria-label="Filter weekly reports">',
@@ -1273,13 +1369,39 @@ def render_index(j: Journal) -> Path:
     B.append("</div>")
     B.append(f"<style>{INDEX_CSS}</style><script>{INDEX_JS}</script>")
     out.parent.mkdir(parents=True, exist_ok=True)
-    out.write_text(page("Work journal", "", "\n".join(B), [], j.plotly_src, scope_text(j.orgs, j.repos)))
-    # root index.html: keep the old entry point (and GitHub Pages root) working
-    (j.root / "index.html").write_text(
-        '<!DOCTYPE html>\n<html lang="en"><head><meta charset="utf-8">'
-        '<meta http-equiv="refresh" content="0; url=reports/index.html">'
-        '<title>Work journal</title></head><body>'
-        '<p><a href="reports/index.html">Open the reports index</a></p></body></html>\n')
+    out.write_text(page(f"{j.title} · reports", nav, "\n".join(B), [], j.plotly_src,
+                        scope_text(j.orgs, j.repos), j.custom_css))
+    return out
+
+
+def render_root_index(store: Store) -> Path:
+    """Write <data dir>/index.html, which lists every profile and links to its reports."""
+    cfg = store.config
+    out = store.root / "index.html"
+    names = list(store.profiles)
+    B = [f'<p class="eyebrow">Work journal</p><h1>{esc(cfg.get("user") or "GitHub")} reports</h1>',
+         f'<p class="sub">{len(names)} profile{"s" if len(names) != 1 else ""}</p>']
+    if not names:
+        B.append('<section class="card"><p class="muted">No profiles yet. Add one with '
+                 '<code>ghjournal profile add NAME --org ORG</code>.</p></section>')
+    for name in names:
+        j = store.journal(name)
+        rdir = j.root / "reports"
+        count = lambda sub: len(list((rdir / sub).glob("*.html")))
+        years = sorted(p.stem for p in (rdir / "yearly").glob("*.html"))
+        scope = ", ".join(j.orgs + j.repos) or "all public activity"
+        card = [f'<section class="card"><h2>{link(f"{name}/reports/index.html", j.title)}</h2>',
+                f'<p class="muted">{esc(scope)}</p>',
+                f'<p class="totals">{len(years)} yearly · {count("quarterly")} quarterly · {count("weekly")} weekly reports</p>']
+        if years:
+            y = years[-1]
+            h = _summary_of(j.year_data(int(y))).get("headline")
+            card.append(f'<p>{link(f"{name}/reports/yearly/{y}.html", f"{y} in review")}'
+                        + (f": {esc(h)}" if h else "") + "</p>")
+        B.append("".join(card) + "</section>")
+    store.root.mkdir(parents=True, exist_ok=True)
+    out.write_text(page("Work journal", "", "\n".join(B), [], cfg.get("plotly_src", DEFAULT_PLOTLY), "",
+                        load_custom_css(store.root, cfg)))
     return out
 
 
@@ -1297,82 +1419,140 @@ def resolve_weeks(args, j: Journal) -> list[str]:
     return [shift_week(week_id(dt.datetime.now(j.tz).date()), -1)]
 
 
+def resolve_data_dir(args) -> Path:
+    return Path(getattr(args, "data_dir", None) or default_data_dir())
+
+
+def select_journals(args, store: Store, many: bool = True) -> list[Journal]:
+    """Profiles chosen by --profile / --all-profiles / $GHJOURNAL_PROFILE, or the only profile."""
+    names = list(getattr(args, "profile", None) or [])
+    if getattr(args, "all_profiles", False):
+        names = list(store.profiles)
+    if not names and os.environ.get("GHJOURNAL_PROFILE"):
+        names = [os.environ["GHJOURNAL_PROFILE"]]
+    if not names:
+        if not store.profiles:
+            raise SystemExit("no profiles yet: add one with  ghjournal profile add NAME --org ORG [--repo OWNER/REPO]")
+        if len(store.profiles) > 1:
+            raise SystemExit(f"several profiles exist ({', '.join(store.profiles)}): choose one with --profile NAME"
+                             + (" or use --all-profiles" if many else ""))
+        names = list(store.profiles)
+    if len(names) > 1 and not many:
+        raise SystemExit("this command works on one profile at a time; pass a single --profile NAME")
+    return [store.journal(n) for n in names]
+
+
+def _add_profile(store: Store, name: str, orgs: list[str], repos: list[str], title: str | None, force: bool) -> None:
+    if not PROFILE_RE.match(name):
+        raise SystemExit(f"bad profile name {name!r}: use letters, digits, '.', '_' or '-' (it becomes a folder name)")
+    if name in store.profiles and not force:
+        raise SystemExit(f"profile {name!r} already exists (use --force to replace its settings)")
+    entry: dict = {"orgs": orgs, "repos": repos}
+    if title:
+        entry["title"] = title
+    store.profiles[name] = entry
+    (store.root / name).mkdir(parents=True, exist_ok=True)
+
+
 def cmd_init(args) -> int:
-    root = Path(args.journal)
-    root.mkdir(parents=True, exist_ok=True)
-    cfg = root / "journal.json"
-    if cfg.exists() and not args.force:
-        raise SystemExit(f"{cfg} already exists (use --force to overwrite)")
-    data = {"user": args.user, "orgs": args.org, "repos": args.repo, "timezone": args.timezone,
-            "plotly_src": DEFAULT_PLOTLY}
-    cfg.write_text(json.dumps(data, indent=2) + "\n")
-    for sub in ("data/weekly", "data/quarterly", "data/yearly", "reports/weekly", "reports/quarterly", "reports/yearly"):
-        (root / sub).mkdir(parents=True, exist_ok=True)
-        (root / sub / ".gitkeep").touch()
-    log(f"wrote {cfg}")
+    store = Store(resolve_data_dir(args))
+    if store.config_path.exists():
+        raise SystemExit(f"{store.config_path} already exists; edit it, or add profiles with `ghjournal profile add`")
+    store.config = {"user": args.user, "timezone": args.timezone,
+                    "plotly_src": DEFAULT_PLOTLY, "profiles": {}}
+    if args.profile:
+        _add_profile(store, args.profile, args.org, args.repo, args.title, False)
+    store.save()
+    log(f"wrote {store.config_path}")
+    return 0
+
+
+def cmd_profile(args) -> int:
+    store = Store(resolve_data_dir(args)).require()
+    if args.pcmd == "add":
+        _add_profile(store, args.name, args.org, args.repo, args.title, args.force)
+        store.save()
+        log(f"profile {args.name!r} saved in {store.config_path}")
+    elif args.pcmd == "remove":
+        if args.name not in store.profiles:
+            raise SystemExit(f"unknown profile {args.name!r}")
+        del store.profiles[args.name]
+        store.save()
+        log(f"profile {args.name!r} removed from the config; its folder {store.root / args.name} was kept")
+    else:
+        print(f"data directory: {store.root}")
+        for name in store.profiles:
+            j = store.journal(name)
+            weeks = len(list((j.root / "data" / "weekly").glob("*.json")))
+            print(f"{name:20} orgs: {', '.join(j.orgs) or '-':30} repos: {', '.join(j.repos) or '-':30} weeks: {weeks}")
+        if not store.profiles:
+            print("(no profiles yet)")
     return 0
 
 
 def cmd_collect(args) -> int:
-    j = Journal(Path(args.journal))
-    user = args.user or j.user
-    if not user:
-        raise SystemExit("no user: set 'user' in journal.json or pass --user")
-    orgs = args.org or j.orgs
-    repos = args.repo or j.repos
+    store = Store(resolve_data_dir(args)).require()
     token = find_token()
     gh = GitHub(token, args.transport)
     if gh.transport == "https" and not token:
         log("warning: no token and no gh CLI; anonymous search is limited to 10 requests/minute")
-    now = dt.datetime.now(j.tz)
-    done = 0
-    for w in resolve_weeks(args, j):
-        since, _ = week_bounds(w)
-        if dt.datetime.combine(since, dt.time.min, tzinfo=j.tz) > now:
-            log(f"{w}: in the future, skipped")
-            continue
-        existing = j.load_week(w)
-        if existing and not existing.get("partial") and not args.force:
-            log(f"{w}: already collected, skipped (use --force to refetch)")
-            continue
-        log(f"{w}: collecting ...")
-        gh.calls = 0
-        data = collect_week(gh, user, w, orgs, repos, j.tz, now)
-        if existing and existing.get("summary") and not args.force:
-            data["summary"] = existing["summary"]  # keep a summary written for a partial week
-        j.save_json(j.week_data(w), data)
-        m = week_metrics(data, j.tz)
-        log(f"{w}: {m['prs_merged']} merged, {m['reviews']} reviews, {m['comments']} comments "
-            f"({data['api_calls']} API calls){' [partial week]' if data['partial'] else ''}")
-        done += 1
-    log(f"collected {done} week(s)")
+    for j in select_journals(args, store):
+        user = args.user or j.user
+        if not user:
+            raise SystemExit("no user: set 'user' in config.json or pass --user")
+        if len(store.profiles) > 1:
+            log(f"profile {j.name}: {', '.join(j.orgs + j.repos) or 'all public activity'}")
+        now = dt.datetime.now(j.tz)
+        done = 0
+        for w in resolve_weeks(args, j):
+            since, _ = week_bounds(w)
+            if dt.datetime.combine(since, dt.time.min, tzinfo=j.tz) > now:
+                log(f"{w}: in the future, skipped")
+                continue
+            existing = j.load_week(w)
+            if existing and not existing.get("partial") and not args.force:
+                log(f"{w}: already collected, skipped (use --force to refetch)")
+                continue
+            log(f"{w}: collecting ...")
+            gh.calls = 0
+            data = collect_week(gh, user, w, j.orgs, j.repos, j.tz, now)
+            if existing and existing.get("summary") and not args.force:
+                data["summary"] = existing["summary"]  # keep a summary written for a partial week
+            j.save_json(j.week_data(w), data)
+            m = week_metrics(data, j.tz)
+            log(f"{w}: {m['prs_merged']} merged, {m['reviews']} reviews, {m['comments']} comments "
+                f"({data['api_calls']} API calls){' [partial week]' if data['partial'] else ''}")
+            done += 1
+        log(f"collected {done} week(s)")
     return 0
 
 
 def cmd_status(args) -> int:
-    j = Journal(Path(args.journal))
-    weeks = resolve_weeks(args, j)
-    print(f"{'week':10} {'dates':15} {'quarter':8} {'data':8} {'summary':8} {'html':5}")
-    for w in weeks:
-        d = j.load_week(w)
-        mon, sun = week_bounds(w)
-        data = "partial" if d and d.get("partial") else "yes" if d else "-"
-        summ = "yes" if d and d.get("summary") else "-"
-        html_ok = "yes" if j.week_report(w).exists() else "-"
-        print(f"{w:10} {mon:%d %b}–{sun:%d %b}  {quarter_of_week(w):8} {data:8} {summ:8} {html_ok:5}")
-    if args.year or args.quarter:
-        qs = [args.quarter] if args.quarter else [f"{args.year}-Q{n}" for n in range(1, 5)]
-        for q in qs:
-            print(f"{q}: summary {'yes' if j.quarter_data(q).exists() else '-'}, "
-                  f"html {'yes' if j.quarter_report(q).exists() else '-'}")
-        if args.year:
-            print(f"{args.year}: summary {'yes' if j.year_data(args.year).exists() else '-'}, "
-                  f"html {'yes' if j.year_report(args.year).exists() else '-'}")
+    store = Store(resolve_data_dir(args)).require()
+    for j in select_journals(args, store):
+        if len(store.profiles) > 1:
+            print(f"== profile {j.name} ==")
+        print(f"{'week':10} {'dates':15} {'quarter':8} {'data':8} {'summary':8} {'html':5}")
+        for w in resolve_weeks(args, j):
+            d = j.load_week(w)
+            mon, sun = week_bounds(w)
+            data = "partial" if d and d.get("partial") else "yes" if d else "-"
+            summ = "yes" if d and d.get("summary") else "-"
+            html_ok = "yes" if j.week_report(w).exists() else "-"
+            print(f"{w:10} {mon:%d %b}–{sun:%d %b}  {quarter_of_week(w):8} {data:8} {summ:8} {html_ok:5}")
+        if args.year or args.quarter:
+            qs = [args.quarter] if args.quarter else [f"{args.year}-Q{n}" for n in range(1, 5)]
+            for q in qs:
+                print(f"{q}: summary {'yes' if j.quarter_data(q).exists() else '-'}, "
+                      f"html {'yes' if j.quarter_report(q).exists() else '-'}")
+            if args.year:
+                print(f"{args.year}: summary {'yes' if j.year_data(args.year).exists() else '-'}, "
+                      f"html {'yes' if j.year_report(args.year).exists() else '-'}")
     return 0
 
 
 def cmd_digest(args) -> int:
-    j = Journal(Path(args.journal))
+    j = select_journals(args, Store(resolve_data_dir(args)).require(), many=False)[0]
     if args.year:
         sys.stdout.write(digest_year(j, args.year))
     elif args.quarter:
@@ -1385,7 +1565,7 @@ def cmd_digest(args) -> int:
 
 
 def cmd_set_summary(args) -> int:
-    j = Journal(Path(args.journal))
+    j = select_journals(args, Store(resolve_data_dir(args)).require(), many=False)[0]
     s = json.loads(Path(args.file).read_text() if args.file != "-" else sys.stdin.read())
     if args.week:
         d = j.load_week(args.week)
@@ -1409,8 +1589,7 @@ def cmd_set_summary(args) -> int:
     return 0
 
 
-def cmd_render(args) -> int:
-    j = Journal(Path(args.journal))
+def render_profile(j: Journal, args) -> list[Path]:
     if args.plotly_src:
         j.config["plotly_src"] = args.plotly_src
     written = []
@@ -1432,6 +1611,17 @@ def cmd_render(args) -> int:
     else:
         written += [render_week(j, w) for w in resolve_weeks(args, j) if j.week_data(w).exists()]
     written.append(render_index(j))
+    return written
+
+
+def cmd_render(args) -> int:
+    store = Store(resolve_data_dir(args)).require()
+    if args.plotly_src:
+        store.config["plotly_src"] = args.plotly_src
+    written = []
+    for j in select_journals(args, store):
+        written += render_profile(j, args)
+    written.append(render_root_index(store))
     for p in dict.fromkeys(written):
         log(f"wrote {p}")
     return 0
@@ -1439,9 +1629,16 @@ def cmd_render(args) -> int:
 
 def main(argv: list[str] | None = None) -> int:
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    p.add_argument("--journal", "-j", default=os.environ.get("GHJOURNAL_DIR", "."),
-                   help="journal repository directory (default: $GHJOURNAL_DIR or .)")
     sub = p.add_subparsers(dest="cmd", required=True)
+
+    data_opt = argparse.ArgumentParser(add_help=False)
+    data_opt.add_argument("--data-dir", "-d", metavar="DIR",
+                          help=f"data directory (default: $GHJOURNAL_DATA_DIR, else ./{DEFAULT_DATA_DIRNAME} "
+                               "in the current git repository)")
+    common = argparse.ArgumentParser(add_help=False, parents=[data_opt])
+    common.add_argument("--profile", "-p", action="append", metavar="NAME",
+                        help="profile to use (repeatable; default: the only profile, or $GHJOURNAL_PROFILE)")
+    common.add_argument("--all-profiles", action="store_true", help="use every profile")
 
     def periods(sp, week=True, quarter=True, year=True):
         g = sp.add_mutually_exclusive_group()
@@ -1452,33 +1649,46 @@ def main(argv: list[str] | None = None) -> int:
         if year:
             g.add_argument("--year", type=int, help="ISO year, e.g. 2026")
 
-    sp = sub.add_parser("init", help="create journal.json")
-    sp.add_argument("--user", required=True)
-    sp.add_argument("--org", action="append", default=[])
-    sp.add_argument("--repo", action="append", default=[])
-    sp.add_argument("--timezone", default="UTC")
-    sp.add_argument("--force", action="store_true")
+    def scope(sp):
+        sp.add_argument("--org", action="append", default=[], help="GitHub org to include (repeatable)")
+        sp.add_argument("--repo", action="append", default=[], help="OWNER/REPO to include (repeatable)")
+        sp.add_argument("--title", help="display name for the profile (default: its name)")
+
+    sp = sub.add_parser("init", parents=[data_opt], help="create the data directory and config.json")
+    sp.add_argument("--user", required=True, help="your GitHub login")
+    sp.add_argument("--timezone", default="UTC", help="IANA timezone for week boundaries, e.g. Europe/Berlin")
+    sp.add_argument("--profile", metavar="NAME", help="also create a first profile with this name")
+    scope(sp)
     sp.set_defaults(fn=cmd_init)
 
-    sp = sub.add_parser("collect", help="fetch activity from GitHub")
+    sp = sub.add_parser("profile", help="add, list or remove profiles")
+    psub = sp.add_subparsers(dest="pcmd", required=True)
+    pa = psub.add_parser("add", parents=[data_opt], help="add a profile (a named set of orgs and repos)")
+    pa.add_argument("name")
+    scope(pa)
+    pa.add_argument("--force", action="store_true", help="replace the settings of an existing profile")
+    pl = psub.add_parser("list", parents=[data_opt], help="list profiles")
+    pr = psub.add_parser("remove", parents=[data_opt], help="remove a profile from the config (keeps its folder)")
+    pr.add_argument("name")
+    sp.set_defaults(fn=cmd_profile)
+
+    sp = sub.add_parser("collect", parents=[common], help="fetch activity from GitHub")
     periods(sp)
-    sp.add_argument("--user")
-    sp.add_argument("--org", action="append", default=[], help="override journal.json orgs (repeatable)")
-    sp.add_argument("--repo", action="append", default=[], help="override journal.json repos (repeatable)")
+    sp.add_argument("--user", help="override the GitHub login from config.json")
     sp.add_argument("--force", action="store_true", help="refetch weeks already collected")
     sp.add_argument("--transport", choices=["auto", "https", "gh"], default="auto")
     sp.set_defaults(fn=cmd_collect)
 
-    sp = sub.add_parser("status", help="show journal coverage")
+    sp = sub.add_parser("status", parents=[common], help="show coverage")
     periods(sp)
     sp.set_defaults(fn=cmd_status)
 
-    sp = sub.add_parser("digest", help="print compact text for writing summaries")
+    sp = sub.add_parser("digest", parents=[common], help="print compact text for writing summaries")
     periods(sp)
     sp.add_argument("--brief", action="store_true", help="totals only (weeks)")
     sp.set_defaults(fn=cmd_digest)
 
-    sp = sub.add_parser("set-summary", help="attach a summary JSON (validated)")
+    sp = sub.add_parser("set-summary", parents=[common], help="attach a summary JSON (validated)")
     g = sp.add_mutually_exclusive_group(required=True)
     g.add_argument("--week")
     g.add_argument("--quarter")
@@ -1486,7 +1696,7 @@ def main(argv: list[str] | None = None) -> int:
     sp.add_argument("--file", required=True, help="summary JSON file, or - for stdin")
     sp.set_defaults(fn=cmd_set_summary)
 
-    sp = sub.add_parser("render", help="build HTML reports")
+    sp = sub.add_parser("render", parents=[common], help="build HTML reports")
     periods(sp)
     sp.add_argument("--all", type=int, metavar="YEAR", help="every week, quarter and the year")
     sp.add_argument("--plotly-src", help="override the plotly.js URL or path for this run")

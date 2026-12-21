@@ -1,33 +1,34 @@
 ---
 name: github-weekly-report
-description: Build the user's weekly GitHub work report. Collects a week of PRs, reviews, comments and issues across their orgs, writes summary items, renders a Plotly HTML report, and saves it to their work-journal repo. Use for "weekly report", "what did I do this week", "my week on GitHub".
+description: Build the user's weekly GitHub work report. Collects a week of PRs, reviews, comments and issues across their orgs, writes summary items, renders a Plotly HTML report, and saves it in their ghjournal data directory, with a separate profile per set of orgs and repos. Use for "weekly report", "what did I do this week", "my week on GitHub".
 ---
 
 # GitHub weekly report
 
 This skill turns one ISO week (Monday–Sunday) of the user's GitHub activity into:
-- `data/weekly/<YYYY>-W<NN>.json`: the raw activity plus a written `summary`
-- `reports/weekly/<YYYY>-W<NN>.html`: a styled report with Plotly charts
+- `<profile>/data/weekly/<YYYY>-W<NN>.json`: the raw activity plus a written `summary`
+- `<profile>/reports/weekly/<YYYY>-W<NN>.html`: a styled report with Plotly charts
 
-Both files are saved in the user's **work-journal repository**. The sibling skill `github-review-report` uses that archive later to build quarterly and year-in-review reports.
+Both files are saved in the profile's folder inside the user's data directory (see step 1). The sibling skill `github-review-report` uses that archive later to build quarterly and year-in-review reports.
 
-All mechanics live in `scripts/ghjournal.py`, which needs only the Python standard library. Run it with `-j <journal dir>`. Every subcommand has `--help`.
+All mechanics live in `scripts/ghjournal.py`, which needs only the Python standard library. Pick the profile with `-p NAME`, and the data directory with `-d DIR` when it isn't the default. Every subcommand has `--help`.
 
-## 1. Find the journal repository
+## 1. Find the data directory and the profile
 
-The journal is a git repository with `journal.json` at its root. It holds `user`, `orgs` (a list), `repos`, and `timezone`.
+Report data lives in a **data directory**, outside the tool's own files. It is `$GHJOURNAL_DATA_DIR` if set, else `ghjournal-data/` in the current git repository (or directory); pass `-d DIR` to use another one. It holds `config.json` (`user`, `timezone`, `theme`, and `profiles`) and one folder per **profile**. A profile is a named set of GitHub `orgs` and `repos`; each profile has its own collected data and its own reports. Check what exists:
 
-1. Look for it in the working directories first, for example with `find ~ /home -maxdepth 4 -name journal.json -not -path '*/node_modules/*'`.
-2. If it isn't there, ask the user which repository it is (`owner/name`). Then clone it: use the session's add-repository tool if one exists, otherwise `gh repo clone owner/name`.
-3. If the user has no journal yet, create one:
+```bash
+python scripts/ghjournal.py profile list
+```
+
+1. **Pick the profile.** If the user names one ("my work report"), use it with `-p NAME`. If there is only one profile it is used automatically. If there are several and the user didn't say which, ask, or use `--all-profiles` when they want every one.
+2. **No data directory yet?** Look for an existing one first (for example `find ~ /workspace -maxdepth 3 -name config.json -path '*ghjournal-data*'`); if there is none, create one with their first profile:
    ```bash
-   python scripts/ghjournal.py -j ./github-work-journal init --user LOGIN --org ORG1 --org ORG2 --timezone Europe/Berlin
+   python scripts/ghjournal.py init --user LOGIN --timezone Europe/Berlin --profile work --org my-org --org my-other-org
    ```
-   Then offer to push it as a **private** repository.
+3. **A different set of orgs or repos** is another profile, not a flag: `python scripts/ghjournal.py profile add NAME --org ORG --repo OWNER/REPO` (both flags repeatable). Existing profiles keep their data.
 
 If the repo has `tools/ghjournal.py`, it may be newer or older than the copy in this skill. Use the skill's copy, since the data format is the same.
-
-To include more orgs, edit `orgs` in `journal.json`. You can also override them for a single run with repeated `--org` flags.
 
 ## 2. Pick the week
 
@@ -39,7 +40,7 @@ To include more orgs, edit `orgs` in `journal.json`. You can also override them 
 ## 3. Collect
 
 ```bash
-python scripts/ghjournal.py -j JOURNAL collect --week 2026-W51
+python scripts/ghjournal.py collect -p PROFILE --week 2026-W51
 ```
 
 - **Authentication:** the script uses `GITHUB_TOKEN`/`GH_TOKEN`, then `gh auth token`, then the `gh` CLI itself (`--transport gh`), which works through a session proxy that authenticates for it. If every route fails with an authentication error, tell the user that GitHub access needs to be connected, and stop.
@@ -51,7 +52,7 @@ python scripts/ghjournal.py -j JOURNAL collect --week 2026-W51
 Read the compact digest. Don't load the raw JSON into context:
 
 ```bash
-python scripts/ghjournal.py -j JOURNAL digest --week 2026-W51
+python scripts/ghjournal.py digest -p PROFILE --week 2026-W51
 ```
 
 Write a JSON summary to a temporary file:
@@ -81,27 +82,29 @@ Rules for writing the summary:
 Attach it, and fix any validation errors it reports:
 
 ```bash
-python scripts/ghjournal.py -j JOURNAL set-summary --week 2026-W51 --file /tmp/summary.json
+python scripts/ghjournal.py set-summary -p PROFILE --week 2026-W51 --file /tmp/summary.json
 ```
 
 ## 5. Render
 
 ```bash
-python scripts/ghjournal.py -j JOURNAL render --week 2026-W51
+python scripts/ghjournal.py render -p PROFILE --week 2026-W51
 ```
 
-This writes the week's HTML and regenerates the browse page `reports/index.html`, which lists every year, quarter and week with its headline and totals (the root `index.html` only redirects to it). Every `render` command does this automatically, so never write or edit the index by hand. Charts load plotly.js from the URL in `plotly_src` in `journal.json`, which defaults to jsDelivr. For a one-off run you can pass `--plotly-src <url-or-path>`.
+This writes the week's HTML and regenerates the profile's browse page `<profile>/reports/index.html` (every year, quarter and week with its headline and totals) and the data directory's `index.html` (every profile). Every `render` command does this automatically, so never write or edit an index by hand. Charts load plotly.js from the URL in `plotly_src` in `config.json`, which defaults to jsDelivr. For a one-off run you can pass `--plotly-src <url-or-path>`.
+
+The look of every page comes from the built-in styles plus the optional `custom_css` file named in the data directory's `config.json`. Never restyle pages by hand: edit that CSS file (or the setting) and run `render --all` to restyle every existing report.
 
 Before delivering, check that the new week appears in `reports/index.html`, and check the week's page once. If a browser or screenshot tool is available, look at it. Otherwise make sure the file contains the headline and that the script ran without errors.
 
 ## 6. Save and deliver
 
-1. **Save to the journal:** `git add data reports index.html && git commit -m "Weekly report 2026-W51"`, then push to the journal's default branch. Saving to the journal is the purpose of this skill, so do it as part of the run. Don't push anywhere else.
+1. **Save the data:** the files are already in the data directory, which is outside the tool repository and git-ignored there, so there is nothing to commit in the repo you are working in. If the data directory is itself a git repository (`git -C DIR rev-parse --is-inside-work-tree`), commit the new files there with `git -C DIR add -A && git -C DIR commit -m "Weekly report 2026-W51"` and push only if it has a remote. Never add the data to the tool repository, and tell the user where the files are.
 2. **Send the HTML file** to the user, with the headline as a one-line caption.
 3. **In the reply**, give the headline and two or three highlights, then mention that the summary text can be edited in the week's JSON before re-rendering.
 
 ## Troubleshooting
 
 - **"rate limited, waiting …":** this is normal on large weeks. The script retries on its own.
-- **Search finds more than 1000 results:** GitHub caps search results. Narrow `orgs` or `repos`.
+- **Search finds more than 1000 results:** GitHub caps search results. Narrow the profile's `orgs` or `repos`, or split it into smaller profiles.
 - **Activity in private repos is missing:** the token can't see those repos. A personal access token with `repo` scope fixes this.

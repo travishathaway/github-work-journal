@@ -1,3 +1,6 @@
 *.tmp
 __pycache__/
 .DS_Store
+
+# Report data lives in the data directory (see README); never commit it
+ghjournal-data/
