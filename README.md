@@ -9,7 +9,8 @@ data/weekly/2026-W51.json    collected activity for one ISO week, plus its summa
 data/quarterly/2026-Q4.json  quarterly summary
 data/yearly/2026.json        year-in-review summary
 reports/…                    rendered HTML, same layout
-index.html                   links to every report
+reports/index.html           browse page: every year, quarter and week with headlines
+index.html                   redirects to reports/index.html
 tools/ghjournal.py           collector and renderer (Python standard library only)
 ```
 

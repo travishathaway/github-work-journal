@@ -1,0 +1,129 @@
+---
+name: github-review-report
+description: Build quarterly and year-in-review reports of the user's GitHub work from their work-journal repo, backfilling missing weeks. Produces week-by-week, quarterly and year-end Plotly HTML reports. Use for "2026 report", "year in review", "Q3 summary", "quarterly review".
+---
+
+# GitHub quarterly and year-in-review reports
+
+This skill builds on the weekly archive from `github-weekly-report`, which lives in the user's **work-journal repository**. For a request like "make my 2026 report", it produces all of the following:
+
+- every week of the year, collected and summarized: `reports/weekly/2026-Wnn.html`
+- a review for each quarter: `reports/quarterly/2026-Q1.html` … `2026-Q4.html`
+- the year in review: `reports/yearly/2026.html`, which has a week-by-week chart, a weekly breakdown table, a quarter-by-quarter section, and an activity calendar
+- `reports/index.html`, the browse page that links every year, quarter and week with headlines and totals, plus a root `index.html` that redirects to it
+
+For "Q3 report" or "last quarter", do only the steps for that quarter.
+
+The mechanics are in `scripts/ghjournal.py` (standard library only; run it with `-j <journal dir>`).
+
+## Calendar rules
+
+These matter when explaining the results:
+- Weeks are ISO weeks, Monday to Sunday, in the journal's timezone.
+- A week belongs to the quarter and the year that contain its **Thursday**. So `2026` covers Mon 29 Dec 2025 to Sun 3 Jan 2027, which is 53 weeks.
+- Weeks that haven't started yet are skipped, and a week still in progress is marked `partial`.
+
+## 1. Find the journal
+
+Follow the same steps as in `github-weekly-report`:
+1. Look for `journal.json` in the working directories.
+2. Otherwise ask the user for `owner/name` and clone it.
+3. If no journal exists, offer to create one with `init`.
+
+## 2. Check coverage
+
+```bash
+python scripts/ghjournal.py -j JOURNAL status --year 2026
+```
+
+This prints, for every week, whether its data, summary, and HTML exist, followed by the quarter and year files.
+
+## 3. Backfill missing weeks
+
+```bash
+python scripts/ghjournal.py -j JOURNAL collect --week 2026-W01..2026-W13
+```
+
+- Weeks that are already collected are skipped, so it's safe to rerun.
+- A busy week takes about 20–60 API calls. Search is limited to about 30 requests per minute, so a full year can take 30–60 minutes.
+- Run it **one quarter at a time**, as a foreground command with a 10-minute timeout. If a batch times out, run the same command again: finished weeks were already saved.
+- Tell the user up front how many weeks are missing and roughly how long the backfill will take.
+- If authentication fails, stop and say GitHub access needs connecting.
+
+## 4. Summarize the weeks that lack a summary
+
+Read digests in small batches to keep context small:
+
+```bash
+python scripts/ghjournal.py -j JOURNAL digest --week 2026-W01..2026-W04
+```
+
+For each week, write the weekly summary JSON and attach it with `set-summary --week`. The schema and writing rules are the same as in the weekly skill:
+- `headline` and `highlights` are required.
+- `impact` is optional and must be keyed by merged PR URLs.
+- `engagement`, `themes`, and `next_week` are optional.
+
+Ground everything in the digest, lead with outcomes, count reviews and discussions as real contributions, don't @-mention anyone, and never invent numbers. A week with no activity gets a one-line honest headline and the highlight "No recorded GitHub activity".
+
+Keep existing summaries unless the user asks for them to be rewritten.
+
+## 5. Write the quarterly summaries
+
+For each quarter that has data:
+
+```bash
+python scripts/ghjournal.py -j JOURNAL digest --quarter 2026-Q1
+```
+
+The digest has quarter totals, top repos, each week's headline and highlights, every merged PR (largest first), and the busiest discussions. Write:
+
+```json
+{
+  "headline": "The quarter in one sentence",
+  "narrative": "2–3 short paragraphs separated by a blank line: what the focus was, what changed because of it, how the work shifted over the quarter",
+  "accomplishments": [{"title": "Short outcome", "detail": "One or two sentences", "links": ["PR or issue URLs from the digest"]}],
+  "themes": ["3–5 tags"],
+  "engagement": "Reviews, discussions and support for others: counts plus who benefited",
+  "growth": ["Optional: new areas, bigger scope, leadership signals visible in the data"]
+}
+```
+
+`headline`, `narrative`, and `accomplishments` (3–6 items) are required.
+
+- **Accomplishments** should group related PRs into initiatives, such as "Payment reliability: 7 PRs across payments and infra", rather than listing single PRs.
+- **Show change over time.** The rendered page shows deltas against the previous quarter, so the narrative can refer to the trend.
+
+Attach it with `set-summary --quarter 2026-Q1 --file …`.
+
+## 6. Write the year summary
+
+```bash
+python scripts/ghjournal.py -j JOURNAL digest --year 2026
+```
+
+Use the same schema as the quarter, plus `"quarters": {"Q1": "one line", "Q2": "…", "Q3": "…", "Q4": "…"}`.
+- **The narrative** should tell the story of the year: where it started, the main arcs, and where it ended.
+- **Accomplishments** should be the 4–8 most significant across the whole year.
+- **Engagement** should total the year's reviews and comments, and name which repos or teams the user supported most.
+
+Attach it with `set-summary --year 2026 --file …`.
+
+## 7. Render everything
+
+```bash
+python scripts/ghjournal.py -j JOURNAL render --all 2026
+```
+
+This renders every collected week, each quarter, the year, and the browse page `reports/index.html` (with the root `index.html` redirecting to it), with all links between them. The index is regenerated by every `render` command, so never write it by hand. Look at the year page and `reports/index.html` once (screenshot them if a browser is available) before delivering.
+
+## 8. Save and deliver
+
+1. **Commit and push to the journal repository:** `git add data reports index.html`, then `git commit -m "2026 year in review"`. Don't push anywhere else.
+2. **Send the year HTML first,** then the four quarterly HTML files. Weekly pages are linked from them inside the repo, so only send those if the user asks.
+3. **In the reply,** give the year headline, the three biggest accomplishments, and any weeks that couldn't be collected.
+
+## Notes
+
+- **Re-running is cheap.** Collection skips finished weeks, and `render --all` rebuilds the pages from stored data in seconds.
+- **The comparison tiles** ("vs previous") on a quarter page need the previous quarter's weeks to be collected. Q1 compares against Q4 of the year before.
+- **The reports are for the user's own use** in reviews and promotion cases. Keep the tone factual so they can be shared without editing.

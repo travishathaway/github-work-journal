@@ -240,7 +240,11 @@ def main():
     args = ["-j", str(out), "render", "--all", "2026"] + (["--plotly-src", plotly] if plotly else [])
     gj.main(args)
     html_files = list(out.rglob("*.html"))
-    assert len(html_files) == 52 + 4 + 1 + 1, len(html_files)  # weeks W01-W52, 4 quarters, year, index
+    assert len(html_files) == 52 + 4 + 1 + 2, len(html_files)  # weeks W01-W52, 4 quarters, year, reports/index.html, root redirect
+    idx = (out / "reports/index.html").read_text()
+    assert "2026 in review" in idx and "weekly/2026-W51.html" in idx and "quarterly/2026-Q4.html" in idx
+    assert "reports/index.html" in (out / "index.html").read_text()
+    assert 'href="../index.html"' in (out / "reports/weekly/2026-W51.html").read_text()  # "All reports" -> reports/index.html
     page = (out / "reports/weekly/2026-W51.html").read_text()
     assert "Reduces failed payments" in page and "@" not in re.sub(r"<(script|style).*?</\1>", "", page, flags=re.S)
     print(f"ALL TESTS PASSED  ({len(all_weeks)} weeks, {fake.calls} fake API calls) -> {out}")
