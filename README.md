@@ -53,7 +53,7 @@ ghjournal-data/
     data/weekly/2026-W51.json         collected activity (+ the written summary)
     data/quarterly/2026-Q4.json       quarterly summary
     data/yearly/2026.json             year-in-review summary
-    reports/index.html                browse page: every year, quarter and week of this profile
+    reports/index.html                overview: a chart and one card per year, linking to each year in review
     reports/weekly/2026-W51.html
     reports/quarterly/2026-Q4.html
     reports/yearly/2026.html

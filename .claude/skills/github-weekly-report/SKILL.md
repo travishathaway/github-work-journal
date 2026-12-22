@@ -91,11 +91,11 @@ python scripts/ghjournal.py set-summary -p PROFILE --week 2026-W51 --file /tmp/s
 python scripts/ghjournal.py render -p PROFILE --week 2026-W51
 ```
 
-This writes the week's HTML and regenerates the profile's browse page `<profile>/reports/index.html` (every year, quarter and week with its headline and totals) and the data directory's `index.html` (every profile). Every `render` command does this automatically, so never write or edit an index by hand. Charts load plotly.js from the URL in `plotly_src` in `config.json`, which defaults to jsDelivr. For a one-off run you can pass `--plotly-src <url-or-path>`.
+This writes the week's HTML and regenerates the profile's browse page `<profile>/reports/index.html` (an overview with a chart and one card per year; quarters and weeks are reached from the year page) and the data directory's `index.html` (every profile). Every `render` command does this automatically, so never write or edit an index by hand. Charts load plotly.js from the URL in `plotly_src` in `config.json`, which defaults to jsDelivr. For a one-off run you can pass `--plotly-src <url-or-path>`.
 
 The look of every page comes from the built-in styles plus the optional `custom_css` file named in the data directory's `config.json`. Never restyle pages by hand: edit that CSS file (or the setting) and run `render --all` to restyle every existing report.
 
-Before delivering, check that the new week appears in `reports/index.html`, and check the week's page once. If a browser or screenshot tool is available, look at it. Otherwise make sure the file contains the headline and that the script ran without errors.
+Before delivering, check that the week appears on its year page (the index only lists years), and check the week's page once. If a browser or screenshot tool is available, look at it. Otherwise make sure the file contains the headline and that the script ran without errors.
 
 ## 6. Save and deliver
 

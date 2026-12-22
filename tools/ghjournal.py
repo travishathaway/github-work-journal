@@ -1259,31 +1259,16 @@ def render_period(j: Journal, kind: str, label: str, weeks: list[str]) -> Path:
 
 
 INDEX_CSS = r"""
-.browse .filter{width:100%;max-width:420px;padding:8px 12px;border:1px solid var(--ring);border-radius:10px;
-background:var(--surface);color:var(--ink);font:inherit;margin:0 0 18px}
-.browse .totals{color:var(--ink-2);font-size:13px;margin:2px 0 10px}
-.browse h2 .count{font-size:13px;font-weight:400;color:var(--ink-2);margin-left:8px}
-.browse h3{margin:18px 0 2px}
-.browse td.hl{max-width:520px}
-.browse tr[hidden],.browse section[hidden]{display:none}
-.browse .none{color:var(--ink-2);display:none}
-"""
-
-INDEX_JS = r"""
-(function(){
-  var box=document.getElementById('filter'), none=document.getElementById('none');
-  if(!box) return;
-  box.addEventListener('input', function(){
-    var q=box.value.trim().toLowerCase(), shown=0;
-    document.querySelectorAll('.browse tr[data-t]').forEach(function(r){
-      var ok=!q||r.dataset.t.indexOf(q)>-1; r.hidden=!ok; if(ok) shown++;
-    });
-    document.querySelectorAll('.browse section[data-q]').forEach(function(sec){
-      sec.hidden=!!q && !sec.querySelector('tr[data-t]:not([hidden])');
-    });
-    none.style.display=(q&&!shown)?'block':'none';
-  });
-})();
+.years{display:grid;grid-template-columns:repeat(auto-fill,minmax(340px,1fr));gap:16px}
+.years .card{margin:0}
+.years h2{font-size:24px;margin:0 0 6px}
+.years .lead{margin:0 0 12px}
+.tiles.small{grid-template-columns:repeat(4,1fr);gap:8px;margin:0 0 12px}
+.tiles.small .tile{padding:8px 10px}
+.tiles.small .v{font-size:20px}
+.tiles.small .l{font-size:12px}
+.years .chips{margin:0 0 10px;display:flex;flex-wrap:wrap;gap:6px}
+.years .open{margin:0;font-weight:600}
 """
 
 
@@ -1300,76 +1285,60 @@ def _totals_line(m: dict) -> str:
 
 
 def render_index(j: Journal) -> Path:
-    """Write reports/index.html (browse everything) and a root index.html that redirects to it."""
+    """Write reports/index.html: an overview of each year, with a chart and a link into the year."""
     out = j.index_page
     wdir = j.root / "reports"
     weekly = sorted(p.stem for p in (wdir / "weekly").glob("*.html"))
     quarters = sorted(p.stem for p in (wdir / "quarterly").glob("*.html"))
     years = sorted(p.stem for p in (wdir / "yearly").glob("*.html"))
     metrics: dict[str, dict] = {}
-    headline: dict[str, str] = {}
-    partial: set[str] = set()
     for w in weekly:
         d = j.load_week(w)
-        if not d:
-            continue
-        metrics[w] = week_metrics(d, j.tz)
-        headline[w] = (d.get("summary") or {}).get("headline", "")
-        if d.get("partial"):
-            partial.add(w)
+        if d:
+            metrics[w] = week_metrics(d, j.tz)
 
-    def href(p: str) -> str:  # relative to reports/
-        return p
+    def qsum(q: str, k: str) -> int:
+        return sum(sum(metrics[w]["daily"][k]) for w in metrics if quarter_of_week(w) == q)
 
+    all_years = sorted({w[:4] for w in weekly + quarters} | set(years))
+    qlabels = sorted({quarter_of_week(w) for w in metrics})
     nav = link(rel(out, j.root_index), "All profiles")
     B = [f'<p class="eyebrow">Work journal · {esc(j.user or "GitHub")}</p><h1>{esc(j.title)} reports</h1>',
-         f'<p class="sub">{len(years)} yearly · {len(quarters)} quarterly · {len(weekly)} weekly reports'
-         f'{(" · " + esc(", ".join(j.orgs + j.repos))) if j.orgs or j.repos else ""}</p>',
-         '<div class="browse">',
-         '<input id="filter" class="filter" type="search" placeholder="Filter weeks by headline, week or quarter…" '
-         'aria-label="Filter weekly reports">',
-         '<p id="none" class="none">No weeks match.</p>']
-    for y in sorted({w[:4] for w in weekly + quarters} | set(years), reverse=True):
+         f'<p class="sub">{len(years)} year{"s" if len(years) != 1 else ""} in review'
+         f'{(" · " + esc(", ".join(j.orgs + j.repos))) if j.orgs or j.repos else ""}</p>']
+    charts = []
+    if qlabels:
+        xs = [q.replace("-", " ") for q in qlabels]
+        links = {q.replace("-", " "): f"yearly/{q[:4]}.html" for q in qlabels if q[:4] in years}
+        charts.append({"id": "c-overview", "kind": "stacked", "x": xs, "links": links,
+                       "series": [{"name": lbl, "slot": i, "values": [qsum(q, k) for q in qlabels]}
+                                  for i, (k, lbl, _) in enumerate(CATEGORIES)]})
+        B.append('<section class="card"><h2>Activity by quarter</h2>'
+                 '<div id="c-overview" class="chart"></div>'
+                 '<p class="muted">Click a bar to open that year.</p></section>')
+    B.append('<div class="years">')
+    for y in reversed(all_years):
         ys = _summary_of(j.root / "data" / "yearly" / f"{y}.json")
-        yweeks = [w for w in weekly if w.startswith(y)]
-        card = [f'<section class="card" data-q="{esc(y)}"><h2>']
-        card.append(link(href(f"yearly/{y}.html"), f"{y} in review") if y in years else esc(y))
-        card.append(f'<span class="count">{len(yweeks)} weeks</span></h2>')
+        ym = [metrics[w] for w in metrics if w.startswith(y)]
+        t = sum_metrics(ym) if ym else None
+        head = link(f"yearly/{y}.html", y) if y in years else esc(y)
+        card = [f'<section class="card year"><h2>{head}</h2>']
         if ys.get("headline"):
-            card.append(f'<p>{esc(ys["headline"])}</p>')
-        ym = [metrics[w] for w in yweeks if w in metrics]
-        if ym:
-            card.append(f'<p class="totals">{_totals_line(sum_metrics(ym))}</p>')
-        for q in sorted({quarter_of_week(w) for w in yweeks} | {q for q in quarters if q.startswith(y)}):
-            qweeks = [w for w in yweeks if quarter_of_week(w) == q]
-            card.append("<h3>" + (link(href(f"quarterly/{q}.html"), q) if q in quarters else esc(q)) + "</h3>")
-            qh = _summary_of(j.root / "data" / "quarterly" / f"{q}.json").get("headline")
-            if qh:
-                card.append(f"<p>{esc(qh)}</p>")
-            qm = [metrics[w] for w in qweeks if w in metrics]
-            if qm:
-                card.append(f'<p class="totals">{_totals_line(sum_metrics(qm))}</p>')
-            if qweeks:
-                rows = []
-                for w in qweeks:
-                    m = metrics.get(w)
-                    since, until = week_bounds(w)
-                    text = f'{w} {headline.get(w, "")} {q}'.lower()
-                    name = link(href(f"weekly/{w}.html"), w.split("-")[1]) + (
-                        ' <span class="chip">partial</span>' if w in partial else "")
-                    dates = f"{since:%d %b} – {until:%d %b}"
-                    hl = esc(headline.get(w) or "") or '<span class="muted">No summary yet</span>'
-                    nums = ("".join(f'<td class="n">{num(m[k])}</td>' for k in ("prs_merged", "reviews", "comments"))
-                            if m else '<td class="n">–</td>' * 3)
-                    rows.append(f'<tr data-t="{esc(text)}"><td>{name}</td><td class="muted">{dates}</td>'
-                                f'<td class="hl">{hl}</td>{nums}</tr>')
-                card.append('<table><tr><th>Week</th><th>Dates</th><th>Headline</th><th class="n">Merged</th>'
-                            '<th class="n">Reviews</th><th class="n">Comments</th></tr>' + "".join(rows) + "</table>")
+            card.append(f'<p class="lead">{esc(ys["headline"])}</p>')
+        if t:
+            card.append('<div class="tiles small">' + "".join([
+                tile(f'{t["prs_merged"]:,}', "PRs merged"), tile(f'{t["reviews"]:,}', "reviews"),
+                tile(f'{t["comments"]:,}', "comments"),
+                tile(f'{t["issues_opened"]:,}', "issues opened")]) + "</div>")
+        if ys.get("themes"):
+            card.append('<p class="chips">' + "".join(f'<span class="chip">{esc(x)}</span>' for x in ys["themes"]) + "</p>")
+        if y in years:
+            card.append(f'<p class="open">{link(f"yearly/{y}.html", f"Open {y} in review →")}</p>')
         B.append("".join(card) + "</section>")
     B.append("</div>")
-    B.append(f"<style>{INDEX_CSS}</style><script>{INDEX_JS}</script>")
+    B.append(f"<style>{INDEX_CSS}</style>")
     out.parent.mkdir(parents=True, exist_ok=True)
-    out.write_text(page(f"{j.title} · reports", nav, "\n".join(B), [], j.plotly_src,
+    out.write_text(page(f"{j.title} · reports", nav, "\n".join(B), charts, j.plotly_src,
                         scope_text(j.orgs, j.repos), j.custom_css))
     return out
 
@@ -1564,9 +1533,20 @@ def cmd_digest(args) -> int:
     return 0
 
 
+def fix_newlines(o):
+    """Turn a literal backslash-n (a common escaping slip when writing JSON by hand) into a real newline."""
+    if isinstance(o, str):
+        return o.replace("\\r\\n", "\n").replace("\\n", "\n")
+    if isinstance(o, list):
+        return [fix_newlines(x) for x in o]
+    if isinstance(o, dict):
+        return {k: fix_newlines(v) for k, v in o.items()}
+    return o
+
+
 def cmd_set_summary(args) -> int:
     j = select_journals(args, Store(resolve_data_dir(args)).require(), many=False)[0]
-    s = json.loads(Path(args.file).read_text() if args.file != "-" else sys.stdin.read())
+    s = fix_newlines(json.loads(Path(args.file).read_text() if args.file != "-" else sys.stdin.read()))
     if args.week:
         d = j.load_week(args.week)
         if not d:

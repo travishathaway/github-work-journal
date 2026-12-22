@@ -10,7 +10,7 @@ This skill builds on the weekly archive from `github-weekly-report`, which lives
 - every week of the year, collected and summarized: `<profile>/reports/weekly/2026-Wnn.html`
 - a review for each quarter: `<profile>/reports/quarterly/2026-Q1.html` … `2026-Q4.html`
 - the year in review: `<profile>/reports/yearly/2026.html`, which has a week-by-week chart, a weekly breakdown table, a quarter-by-quarter section, and an activity calendar
-- `<profile>/reports/index.html`, the browse page that links every year, quarter and week with headlines and totals, and the data directory's `index.html` that lists every profile
+- `<profile>/reports/index.html`, the overview page with a chart and a summary card for each year, each linking to its year in review (quarters and weeks are reached from the year page), and the data directory's `index.html` that lists every profile
 
 For "Q3 report" or "last quarter", do only the steps for that quarter.
 

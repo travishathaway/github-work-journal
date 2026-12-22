@@ -254,7 +254,10 @@ def main():
     html_files = list(pj.rglob("*.html"))
     assert len(html_files) == 52 + 4 + 1 + 1, len(html_files)  # weeks W01-W52, 4 quarters, year, reports/index.html
     idx = (pj / "reports/index.html").read_text()
-    assert "2026 in review" in idx and "weekly/2026-W51.html" in idx and "quarterly/2026-Q4.html" in idx
+    assert "2026 in review" in idx and 'href="yearly/2026.html"' in idx and "c-overview" in idx
+    assert "weekly/2026-W51.html" not in idx and "quarterly/2026-Q4.html" not in idx, "index stays at year level"
+    assert "<table" not in idx and 'id="filter"' not in idx
+    assert gj.fix_newlines({"a": ["x\\ny", "p\\n\\nq"]}) == {"a": ["x\ny", "p\n\nq"]}
     assert 'href="../index.html"' in (pj / "reports/weekly/2026-W51.html").read_text()  # "All reports"
     assert 'href="../../index.html"' in idx  # "All profiles" -> <data dir>/index.html
     page = (pj / "reports/weekly/2026-W51.html").read_text()
