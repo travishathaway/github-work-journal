@@ -13,6 +13,16 @@ Both files are saved in the profile's folder inside the user's data directory (s
 
 All mechanics live in `scripts/ghjournal.py`, which needs only the Python standard library. Pick the profile with `-p NAME`, and the data directory with `-d DIR` when it isn't the default. Every subcommand has `--help`.
 
+## Privacy: public activity only, unless the user confirms
+
+By default everything is **public only**: searches are limited with `is:public`, every result's repo is checked a second time, and the data records `include_private: false`. Private repos are never read unless the user asks for them.
+
+- Never pass `--include-private` or `--confirm-private` on your own initiative, because a token that can see private repos is not permission to use them. If the user wants private content (for example "include our private repos"), first ask with a plain question that says what it means: titles, comments and repo names from private repositories will go into the data, the digests you read and the reports, which could leak if shared. Only if they answer yes, add both flags to that run.
+- `digest` and `render` refuse weeks that include private activity, or weeks collected before these checks existed, unless `--include-private` is given (and confirmed). Pages built from private data are labeled "INCLUDES PRIVATE ACTIVITY", and `status` shows a visibility column.
+- For weeks without a visibility record, run `python scripts/ghjournal.py check-visibility -p PROFILE --year YYYY --stamp`: it looks up every repo in those weeks and marks them public-only, or lists the non-public repos so those weeks can be re-collected with `--force`.
+- If the user later wants to drop private content, re-collect with `--force` (public-only) and rewrite those summaries.
+- Never mention private repos, issue titles or comment content in a summary unless the user confirmed private data for this run.
+
 ## 1. Find the data directory and the profile
 
 Report data lives in a **data directory**, outside the tool's own files. It is `$GHJOURNAL_DATA_DIR` if set, else `ghjournal-data/` in the current git repository (or directory); pass `-d DIR` to use another one. It holds `config.json` (`user`, `timezone`, `theme`, and `profiles`) and one folder per **profile**. A profile is a named set of GitHub `orgs` and `repos`; each profile has its own collected data and its own reports. Check what exists:
@@ -107,4 +117,5 @@ Before delivering, check that the week appears in the "Recent weeks" list of `re
 
 - **"rate limited, waiting …":** this is normal on large weeks. The script retries on its own.
 - **Search finds more than 1000 results:** GitHub caps search results. Narrow the profile's `orgs` or `repos`, or split it into smaller profiles.
-- **Activity in private repos is missing:** the token can't see those repos. A personal access token with `repo` scope fixes this.
+- **Activity in private repos is missing:** this is the default. Only public activity is collected. To include private repos the user must confirm it (see Privacy above); the token also needs `repo` scope.
+- **`digest` or `render` says weeks include private activity or are unverified:** see Privacy above (`check-visibility --stamp`, or `--include-private` after the user confirms).

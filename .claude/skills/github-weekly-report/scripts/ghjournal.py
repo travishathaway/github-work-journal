@@ -415,8 +415,16 @@ def clip(text: str | None, limit: int) -> str:
     return text if len(text) <= limit else text[: limit - 1].rstrip() + "…"
 
 
+def repo_is_public(gh: GitHub, repo: str, cache: dict[str, bool]) -> bool:
+    """True only when GitHub says the repo is public. Anything unclear (404, no access) counts as not public."""
+    if repo not in cache:
+        info = gh.get(f"/repos/{repo}")
+        cache[repo] = bool(info) and not info.get("private") and info.get("visibility", "public") == "public"
+    return cache[repo]
+
+
 def collect_week(gh: GitHub, user: str, week: str, orgs: list[str], repos: list[str],
-                 tz, now: dt.datetime | None = None) -> dict:
+                 tz, now: dt.datetime | None = None, include_private: bool = False) -> dict:
     since, until = week_bounds(week)
     start = dt.datetime.combine(since, dt.time.min, tzinfo=tz)
     end = dt.datetime.combine(until, dt.time(23, 59, 59), tzinfo=tz)
@@ -425,14 +433,22 @@ def collect_week(gh: GitHub, user: str, week: str, orgs: list[str], repos: list[
     in_window = lambda ts: bool(ts) and start <= parse_ts(ts) <= end  # noqa: E731
 
     scopes = [f" org:{o}" for o in orgs] + [f" repo:{r}" for r in repos] or [""]
+    # Public data only unless the caller explicitly opted in. Two independent guards: the `is:public`
+    # search qualifier, and a per-repo visibility check on every result.
+    visible: dict[str, bool] = {}
+    skipped_private = 0
 
     def search(base: str) -> list[dict]:
+        nonlocal skipped_private
         seen, out = set(), []
         for scope in scopes:
-            q = base + scope
+            q = base + scope + ("" if include_private else " is:public")
             log(f"  search: {q}")
             for item in gh.search_issues(q):
                 if item["html_url"] in seen or not in_scope(repo_of(item), orgs, repos):
+                    continue
+                if not include_private and not repo_is_public(gh, repo_of(item), visible):
+                    skipped_private += 1
                     continue
                 seen.add(item["html_url"])
                 out.append(item)
@@ -536,7 +552,8 @@ def collect_week(gh: GitHub, user: str, week: str, orgs: list[str], repos: list[
         "schema": SCHEMA, "week": week, "user": user, "orgs": orgs, "repos": repos,
         "timezone": str(tz), "since": since.isoformat(), "until": until.isoformat(),
         "collected_at": now.isoformat(timespec="seconds"), "partial": now < end,
-        "api_calls": gh.calls,
+        "api_calls": gh.calls, "include_private": include_private,
+        "private_items_dropped": skipped_private,
         "merged": merged, "in_progress": in_progress, "reviews": reviews,
         "comment_threads": threads, "issues_opened": issues_opened,
         "issues_closed": issues_closed, "events": sorted(events, key=lambda e: e["ts"]),
@@ -617,7 +634,8 @@ def digest_week(j: Journal, week: str, full: bool = True) -> str:
     m = week_metrics(d, j.tz)
     since, until = dt.date.fromisoformat(d["since"]), dt.date.fromisoformat(d["until"])
     L = [f"WEEK {week} ({fmt_range(since, until)}) user={d['user']} "
-         f"orgs={','.join(d['orgs']) or 'all'}{' PARTIAL' if d.get('partial') else ''}",
+         f"orgs={','.join(d['orgs']) or 'all'}{' PARTIAL' if d.get('partial') else ''} "
+         f"visibility={'INCLUDES-PRIVATE' if d.get('include_private') else 'public-only' if d.get('include_private') is False else 'unverified'}",
          f"TOTALS: {m['prs_merged']} PRs merged (+{m['additions']}/-{m['deletions']}), "
          f"{m['reviews']} reviews on {m['prs_reviewed']} PRs, {m['comments']} comments in "
          f"{m['threads']} threads ({m['threads_others']} started by others), "
@@ -902,7 +920,7 @@ PAGE = """<!DOCTYPE html>
 </head><body><div class="wrap">
 <nav class="top">__NAV__<span class="sp"></span><button class="theme" id="theme" type="button">Light / dark</button></nav>
 __BODY__
-<footer>Generated __GENERATED__ by ghjournal from GitHub activity. Counts cover public activity visible to the token used__SCOPE__.</footer>
+<footer>Generated __GENERATED__ by ghjournal from GitHub activity. Counts cover GitHub activity visible to the token used__SCOPE__.</footer>
 </div>
 <script type="application/json" id="report-data">__DATA__</script>
 <script>__JS__</script>
@@ -960,9 +978,10 @@ class Markup(str):
     """String that is already HTML."""
 
 
-def scope_text(orgs, repos) -> str:
+def scope_text(orgs, repos, private: bool = False) -> str:
     parts = list(orgs) + list(repos)
-    return f", limited to {', '.join(parts)}" if parts else ""
+    text = f", limited to {', '.join(parts)}" if parts else ""
+    return text + (". INCLUDES PRIVATE ACTIVITY: do not share" if private else ", public activity only")
 
 
 def summary_block(s: dict | None, kind: str) -> str:
@@ -1088,7 +1107,7 @@ def render_week(j: Journal, week: str) -> Path:
 
     out.parent.mkdir(parents=True, exist_ok=True)
     out.write_text(page(f"{week} · {j.title}", " · ".join(nav), "\n".join(B), charts,
-                        j.plotly_src, scope_text(d["orgs"], d["repos"]), j.custom_css))
+                        j.plotly_src, scope_text(d["orgs"], d["repos"], bool(d.get("include_private"))), j.custom_css))
     return out
 
 
@@ -1254,7 +1273,7 @@ def render_period(j: Journal, kind: str, label: str, weeks: list[str]) -> Path:
 
     out.parent.mkdir(parents=True, exist_ok=True)
     out.write_text(page(f"{label} · {j.title}", " · ".join(nav), "\n".join(B), charts,
-                        j.plotly_src, scope_text(orgs, repos), j.custom_css))
+                        j.plotly_src, scope_text(orgs, repos, any(d.get('include_private') for _, d in datas if d)), j.custom_css))
     return out
 
 
@@ -1299,9 +1318,11 @@ def render_index(j: Journal) -> Path:
     metrics: dict[str, dict] = {}
     headline: dict[str, str] = {}
     partial: set[str] = set()
+    any_private = False
     for w in weekly:
         d = j.load_week(w)
         if d:
+            any_private = any_private or bool(d.get("include_private"))
             metrics[w] = week_metrics(d, j.tz)
             headline[w] = (d.get("summary") or {}).get("headline", "")
             if d.get("partial"):
@@ -1363,7 +1384,7 @@ def render_index(j: Journal) -> Path:
     B.append(f"<style>{INDEX_CSS}</style>")
     out.parent.mkdir(parents=True, exist_ok=True)
     out.write_text(page(f"{j.title} · reports", nav, "\n".join(B), charts, j.plotly_src,
-                        scope_text(j.orgs, j.repos), j.custom_css))
+                        scope_text(j.orgs, j.repos, any_private), j.custom_css))
     return out
 
 
@@ -1483,10 +1504,79 @@ def cmd_profile(args) -> int:
     return 0
 
 
+PRIVATE_WARNING = (
+    "This will include activity from PRIVATE repositories (titles, comments, repo names). Reports and "
+    "summaries built from it can leak private information if shared.")
+
+
+def confirm_private(args) -> None:
+    """Including private data needs an explicit yes: --confirm-private, or typing yes at a terminal."""
+    if getattr(args, "confirm_private", False):
+        return
+    if sys.stdin.isatty():
+        log(PRIVATE_WARNING)
+        if input("Type 'yes' to include private activity: ").strip().lower() == "yes":
+            return
+        raise SystemExit("cancelled: private activity not included")
+    raise SystemExit(PRIVATE_WARNING + "\nRefusing without confirmation. Ask the user, and only if they say "
+                     "yes, add --confirm-private.")
+
+
+def visibility_gate(j: "Journal", weeks: list[str], args) -> None:
+    """Stop digest/render from touching weeks that include private (or unverified) activity unless confirmed."""
+    private, unknown = [], []
+    for w in weeks:
+        d = j.load_week(w)
+        if not d:
+            continue
+        v = d.get("include_private")
+        (private if v is True else unknown if v is None else []).append(w)
+    if not (private or unknown):
+        return
+    if private and not getattr(args, "include_private", False):
+        raise SystemExit(f"{len(private)} week(s) include private activity ({', '.join(private[:4])}"
+                         f"{', ...' if len(private) > 4 else ''}). Re-collect them public-only with --force, "
+                         "or, if the user explicitly wants private content, rerun with --include-private.")
+    if unknown and not getattr(args, "include_private", False):
+        raise SystemExit(f"{len(unknown)} week(s) were collected before visibility checks existed "
+                         f"({', '.join(unknown[:4])}{', ...' if len(unknown) > 4 else ''}) and may include private "
+                         "activity. Run `check-visibility --stamp` to verify them, or re-collect with --force.")
+    confirm_private(args)
+
+
+def cmd_check_visibility(args) -> int:
+    """Look up every repo in the collected weeks. With --stamp, mark weeks that only touch public repos."""
+    gh = GitHub(find_token(), args.transport)
+    cache: dict[str, bool] = {}
+    for j in select_journals(args, Store(resolve_data_dir(args)).require()):
+        weeks = [w for w in resolve_weeks(args, j) if j.week_data(w).exists()]
+        stamped = unclear = 0
+        private_repos: set[str] = set()
+        for w in weeks:
+            d = j.load_week(w)
+            repos = {e["repo"] for e in d.get("events", [])}
+            for key in ("merged", "in_progress", "reviews", "comment_threads", "issues_opened", "issues_closed"):
+                repos |= {i["repo"] for i in d.get(key, []) if i.get("repo")}
+            bad = {r for r in repos if not repo_is_public(gh, r, cache)}
+            private_repos |= bad
+            if bad:
+                unclear += 1
+                log(f"{w}: touches non-public repos: {', '.join(sorted(bad))}")
+            elif d.get("include_private") is not False and args.stamp:
+                d["include_private"] = False
+                j.save_json(j.week_data(w), d)
+                stamped += 1
+        log(f"{j.name}: checked {len(weeks)} week(s), {len(cache)} repo(s); {len(private_repos)} non-public; "
+            f"{unclear} week(s) need re-collecting public-only (--force); {stamped} stamped public-only")
+    return 0
+
+
 def cmd_collect(args) -> int:
     store = Store(resolve_data_dir(args)).require()
     token = find_token()
     gh = GitHub(token, args.transport)
+    if args.include_private:
+        confirm_private(args)
     if gh.transport == "https" and not token:
         log("warning: no token and no gh CLI; anonymous search is limited to 10 requests/minute")
     for j in select_journals(args, store):
@@ -1504,17 +1594,23 @@ def cmd_collect(args) -> int:
                 continue
             existing = j.load_week(w)
             if existing and not existing.get("partial") and not args.force:
-                log(f"{w}: already collected, skipped (use --force to refetch)")
+                note = ""
+                if existing.get("include_private") is None:
+                    note = " [no visibility record: may include private activity, see check-visibility]"
+                elif existing.get("include_private") and not args.include_private:
+                    note = " [includes private activity; use --force to refetch public-only]"
+                log(f"{w}: already collected, skipped (use --force to refetch){note}")
                 continue
             log(f"{w}: collecting ...")
             gh.calls = 0
-            data = collect_week(gh, user, w, j.orgs, j.repos, j.tz, now)
+            data = collect_week(gh, user, w, j.orgs, j.repos, j.tz, now, include_private=args.include_private)
             if existing and existing.get("summary") and not args.force:
                 data["summary"] = existing["summary"]  # keep a summary written for a partial week
             j.save_json(j.week_data(w), data)
             m = week_metrics(data, j.tz)
             log(f"{w}: {m['prs_merged']} merged, {m['reviews']} reviews, {m['comments']} comments "
-                f"({data['api_calls']} API calls){' [partial week]' if data['partial'] else ''}")
+                f"({data['api_calls']} API calls){' [partial week]' if data['partial'] else ''}"
+                f"{' [includes private]' if args.include_private else ''}")
             done += 1
         log(f"collected {done} week(s)")
     return 0
@@ -1525,14 +1621,15 @@ def cmd_status(args) -> int:
     for j in select_journals(args, store):
         if len(store.profiles) > 1:
             print(f"== profile {j.name} ==")
-        print(f"{'week':10} {'dates':15} {'quarter':8} {'data':8} {'summary':8} {'html':5}")
+        print(f"{'week':10} {'dates':15} {'quarter':8} {'data':8} {'summary':8} {'html':5} {'visibility'}")
         for w in resolve_weeks(args, j):
             d = j.load_week(w)
             mon, sun = week_bounds(w)
             data = "partial" if d and d.get("partial") else "yes" if d else "-"
             summ = "yes" if d and d.get("summary") else "-"
             html_ok = "yes" if j.week_report(w).exists() else "-"
-            print(f"{w:10} {mon:%d %b}–{sun:%d %b}  {quarter_of_week(w):8} {data:8} {summ:8} {html_ok:5}")
+            vis = "-" if not d else {True: "INCLUDES PRIVATE", False: "public"}.get(d.get("include_private"), "unverified")
+            print(f"{w:10} {mon:%d %b}–{sun:%d %b}  {quarter_of_week(w):8} {data:8} {summ:8} {html_ok:5} {vis}")
         if args.year or args.quarter:
             qs = [args.quarter] if args.quarter else [f"{args.year}-Q{n}" for n in range(1, 5)]
             for q in qs:
@@ -1546,6 +1643,8 @@ def cmd_status(args) -> int:
 
 def cmd_digest(args) -> int:
     j = select_journals(args, Store(resolve_data_dir(args)).require(), many=False)[0]
+    visibility_gate(j, weeks_in_year(args.year) if args.year else weeks_in_quarter(args.quarter) if args.quarter
+                    else resolve_weeks(args, j), args)
     if args.year:
         sys.stdout.write(digest_year(j, args.year))
     elif args.quarter:
@@ -1597,6 +1696,8 @@ def render_profile(j: Journal, args) -> list[Path]:
     if args.plotly_src:
         j.config["plotly_src"] = args.plotly_src
     written = []
+    visibility_gate(j, weeks_in_year(args.all) if args.all else weeks_in_year(args.year) if args.year
+                    else weeks_in_quarter(args.quarter) if args.quarter else resolve_weeks(args, j), args)
     if args.all:
         y = args.all
         weeks = [w for w in weeks_in_year(y) if j.week_data(w).exists()]
@@ -1658,6 +1759,11 @@ def main(argv: list[str] | None = None) -> int:
         sp.add_argument("--repo", action="append", default=[], help="OWNER/REPO to include (repeatable)")
         sp.add_argument("--title", help="display name for the profile (default: its name)")
 
+    def private_opts(sp, text):
+        sp.add_argument("--include-private", action="store_true", help=text)
+        sp.add_argument("--confirm-private", action="store_true",
+                        help="the user has explicitly confirmed including private activity (never add this on your own)")
+
     sp = sub.add_parser("init", parents=[data_opt], help="create the data directory and config.json")
     sp.add_argument("--user", required=True, help="your GitHub login")
     sp.add_argument("--timezone", default="UTC", help="IANA timezone for week boundaries, e.g. Europe/Berlin")
@@ -1681,7 +1787,15 @@ def main(argv: list[str] | None = None) -> int:
     sp.add_argument("--user", help="override the GitHub login from config.json")
     sp.add_argument("--force", action="store_true", help="refetch weeks already collected")
     sp.add_argument("--transport", choices=["auto", "https", "gh"], default="auto")
+    private_opts(sp, "include activity from PRIVATE repositories (default: public activity only)")
     sp.set_defaults(fn=cmd_collect)
+
+    sp = sub.add_parser("check-visibility", parents=[common],
+                        help="check which repos in collected weeks are public; --stamp marks public-only weeks")
+    periods(sp)
+    sp.add_argument("--stamp", action="store_true", help="record include_private=false on weeks that only touch public repos")
+    sp.add_argument("--transport", choices=["auto", "https", "gh"], default="auto")
+    sp.set_defaults(fn=cmd_check_visibility)
 
     sp = sub.add_parser("status", parents=[common], help="show coverage")
     periods(sp)
@@ -1690,6 +1804,7 @@ def main(argv: list[str] | None = None) -> int:
     sp = sub.add_parser("digest", parents=[common], help="print compact text for writing summaries")
     periods(sp)
     sp.add_argument("--brief", action="store_true", help="totals only (weeks)")
+    private_opts(sp, "allow weeks that include private activity")
     sp.set_defaults(fn=cmd_digest)
 
     sp = sub.add_parser("set-summary", parents=[common], help="attach a summary JSON (validated)")
@@ -1704,6 +1819,7 @@ def main(argv: list[str] | None = None) -> int:
     periods(sp)
     sp.add_argument("--all", type=int, metavar="YEAR", help="every week, quarter and the year")
     sp.add_argument("--plotly-src", help="override the plotly.js URL or path for this run")
+    private_opts(sp, "allow weeks that include private activity")
     sp.set_defaults(fn=cmd_render)
 
     args = p.parse_args(argv)

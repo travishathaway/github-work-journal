@@ -38,6 +38,8 @@ class FakeGitHub:
     def __init__(self, seed=7):
         rnd = random.Random(seed)
         self.calls = 0
+        self.private: set[str] = set()   # repos that are private
+        self.leaky = False               # True: the is:public qualifier is ignored (tests the second guard)
         self.prs, self.issues, self.reviews, self.comments, self.inline = {}, {}, {}, {}, {}
         start = dt.datetime(2025, 12, 29, tzinfo=TZ)
         n = 0
@@ -118,7 +120,8 @@ class FakeGitHub:
             out = [self._item(k, i, False) for k, i in self.issues.items() if i["assignee"] == USER and within(i["closed"])]
         else:
             raise AssertionError(q)
-        return [o for o in out if scoped(o["_repo"])]
+        hide = "is:public" in q and not self.leaky
+        return [o for o in out if scoped(o["_repo"]) and not (hide and o["_repo"] in self.private)]
 
     def _item(self, key, p, is_pr):
         repo, n = key
@@ -136,6 +139,9 @@ class FakeGitHub:
 
     def get(self, path, params=None):
         self.calls += 1
+        r = re.match(r"/repos/([^/]+/[^/]+)$", path)
+        if r:
+            return {"private": r[1] in self.private, "visibility": "private" if r[1] in self.private else "public"}
         m = re.match(r"/repos/([^/]+/[^/]+)/pulls/(\d+)$", path)
         p = self.prs[(m[1], int(m[2]))]
         return {"additions": p["additions"], "deletions": p["deletions"], "changed_files": p["files"],
@@ -310,6 +316,73 @@ def main():
     except SystemExit as e:
         assert "custom_css file not found" in str(e)
     (out / "config.json").write_text(json.dumps(cfg))
+
+    # --- privacy: public-only by default, private only with an explicit confirmation ---
+    import io
+    has_payments = lambda d: any(i["repo"] == "acme/payments" for k in ("merged", "reviews", "comment_threads") for i in d[k])  # noqa: E731
+    wk = next(d["week"] for d in all_weeks if has_payments(d))
+    orig = j.load_week(wk)
+    assert orig["include_private"] is False and "is:public" not in json.dumps(orig)
+    fake.private = {"acme/payments"}
+    repos_of = lambda d: {i["repo"] for k in ("merged", "in_progress", "reviews", "comment_threads", "issues_opened", "issues_closed") for i in d[k]}  # noqa: E731
+    pub = gj.collect_week(fake, USER, wk, j.orgs, j.repos, j.tz, now)
+    assert "acme/payments" not in repos_of(pub) and pub["include_private"] is False
+    fake.leaky = True  # the search qualifier is ignored: the per-repo check must still drop private items
+    leaked = gj.collect_week(fake, USER, wk, j.orgs, j.repos, j.tz, now)
+    assert "acme/payments" not in repos_of(leaked) and leaked["private_items_dropped"] > 0
+    fake.leaky = False
+    both = gj.collect_week(fake, USER, wk, j.orgs, j.repos, j.tz, now, include_private=True)
+    assert "acme/payments" in repos_of(both) and both["include_private"] is True
+
+    # digest and render refuse private weeks without --include-private, and that flag needs a confirmation
+    j.save_json(j.week_data(wk), both)
+    for cmd in (["digest", "--week", wk], ["render", "--week", wk]):
+        try:
+            gj.main(cmd + ["-d", str(out)])
+            raise AssertionError("private week must be refused")
+        except SystemExit as e:
+            assert "include private activity" in str(e), e
+    old_stdin, gj.sys.stdin = gj.sys.stdin, io.StringIO("")
+    try:
+        gj.main(["digest", "--week", wk, "-d", str(out), "--include-private"])
+        raise AssertionError("--include-private alone must not be enough without a terminal")
+    except SystemExit as e:
+        assert "Refusing without confirmation" in str(e), e
+    finally:
+        gj.sys.stdin = old_stdin
+    gj.main(["render", "--week", wk, "-d", str(out), "--include-private", "--confirm-private"])
+    assert "INCLUDES PRIVATE ACTIVITY" in (pj / f"reports/weekly/{wk}.html").read_text()
+    assert "INCLUDES PRIVATE ACTIVITY" in (pj / "reports/index.html").read_text()
+    # status shows it; collecting with --include-private also needs the confirmation
+    try:
+        old_stdin, gj.sys.stdin = gj.sys.stdin, io.StringIO("")
+        gj.main(["collect", "--week", wk, "-d", str(out), "--include-private"])
+        raise AssertionError("collect --include-private must need confirmation")
+    except SystemExit as e:
+        assert "Refusing without confirmation" in str(e), e
+    finally:
+        gj.sys.stdin = old_stdin
+
+    # weeks with no visibility record are blocked until verified; check-visibility finds the private repo
+    unknown = {k: v for k, v in orig.items() if k != "include_private"}
+    j.save_json(j.week_data(wk), unknown)
+    try:
+        gj.main(["digest", "--week", wk, "-d", str(out)])
+        raise AssertionError("unverified week must be refused")
+    except SystemExit as e:
+        assert "check-visibility" in str(e), e
+    real_github, gj.GitHub = gj.GitHub, lambda *a, **k: fake
+    try:
+        gj.main(["check-visibility", "--week", wk, "-d", str(out), "--stamp"])
+        assert j.load_week(wk).get("include_private") is None, "a week touching a private repo must not be stamped"
+        fake.private = set()
+        gj.main(["check-visibility", "--week", wk, "-d", str(out), "--stamp"])
+    finally:
+        gj.GitHub = real_github
+    assert j.load_week(wk)["include_private"] is False
+    gj.main(["digest", "--week", wk, "-d", str(out), "--brief"])
+    j.save_json(j.week_data(wk), orig)
+    gj.main(["render", "--week", wk, "-d", str(out)])
     print(f"ALL TESTS PASSED  ({len(all_weeks)} weeks, {fake.calls} fake API calls) -> {out}")
 
 

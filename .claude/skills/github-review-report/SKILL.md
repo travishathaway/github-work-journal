@@ -23,6 +23,10 @@ These matter when explaining the results:
 - A week belongs to the quarter and the year that contain its **Thursday**. So `2026` covers Mon 29 Dec 2025 to Sun 3 Jan 2027, which is 53 weeks.
 - Weeks that haven't started yet are skipped, and a week still in progress is marked `partial`.
 
+## Privacy: public activity only, unless the user confirms
+
+Collection is **public only** by default (`is:public` searches plus a per-repo visibility check, recorded as `include_private: false`). Follow the Privacy section of `github-weekly-report` exactly: never pass `--include-private` or `--confirm-private` unless the user has explicitly said yes to including private repositories for this run, after you told them that private titles, comments and repo names will end up in the data, the digests and the reports. `digest` and `render` refuse private or unverified weeks without that flag; for older archives run `check-visibility -p PROFILE --year YYYY --stamp` first. `status` shows a visibility column, and pages built from private data are labeled "INCLUDES PRIVATE ACTIVITY".
+
 ## 1. Find the data directory and profile
 
 Follow step 1 of `github-weekly-report`: the data directory (`$GHJOURNAL_DATA_DIR`, else `ghjournal-data/` in the current git repository, or `-d DIR`) holds one folder per profile, and a profile is a named set of orgs and repos. Run `python scripts/ghjournal.py profile list`, pick the profile the user means (`-p NAME`; it is automatic when there is only one, and `--all-profiles` covers every one), or offer to create one with `init` or `profile add`. Everything below is per profile.

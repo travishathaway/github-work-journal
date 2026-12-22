@@ -8,7 +8,7 @@ A small tool (Python standard library only) that turns your GitHub activity into
 ## Quick start: with Claude
 Most people use ghjournal through its two Claude skills, which do the collecting, writing and rendering for you. Ask for a year in review and you get a weekly report for every week, a review for each quarter, the year page and a browse index.
 
-1. **Prerequisites:** Python 3.9+ and a GitHub login (`gh auth login`, or set `GITHUB_TOKEN`). Add the `repo` scope if you want private repositories counted.
+1. **Prerequisites:** Python 3.9+ and a GitHub login (`gh auth login`, or set `GITHUB_TOKEN`). Only public activity is collected unless you explicitly opt in to private repositories (see "Public data only" below).
 2. **Install the skills:** they are in `.claude/skills/`, so they work as soon as you open Claude Code in this repository. To use them elsewhere, copy the two folders (`github-weekly-report`, `github-review-report`) into that project's `.claude/skills/`, or into `~/.claude/skills/` for every project.
 3. **Ask for what you want:**
    - "Make my 2026 report" or "year in review": backfills missing weeks, writes the summaries, and renders everything.
@@ -102,6 +102,14 @@ python tools/test_ghjournal.py                                  # offline test w
 
 ## Custom styling
 Reports use a built-in look with light and dark modes. To restyle them, point `custom_css` in `config.json` (or in a single profile) at a CSS file. A relative path is resolved against the data directory, for example `"custom_css": "themes/mine.css"`. The file is inlined after the built-in styles in every page, so a single report file keeps its styling when sent on its own, and it can override the colour variables (`--page`, `--surface`, `--ink`, `--accent`, `--s1` to `--s4`, and so on), fonts and spacing. Because the file lives in the data directory, personal or branded styling stays out of this repository. After changing it, run `render --all-profiles --all 2026` to restyle existing pages.
+
+## Public data only
+
+By default ghjournal collects **public activity only**: every search is limited with `is:public`, each result's repository is checked again, and each week records `include_private: false`. Reports say "public activity only" in the footer.
+
+To include private repositories you must opt in on purpose, for example `collect --include-private`. It asks you to type `yes` (or pass `--confirm-private` in a script), because titles, comments and repository names from private repos then end up in your data and reports. `digest` and `render` refuse weeks that include private activity unless you pass `--include-private` again, pages built from them are labeled "INCLUDES PRIVATE ACTIVITY", and `status` has a visibility column. The Claude skills never turn this on without asking you first.
+
+Archives collected before these checks existed show as `unverified`. Run `check-visibility --year YYYY --stamp` to look up every repo they touch and mark the public-only weeks; it lists any that include non-public repos so you can re-collect them with `--force`.
 
 ## What counts
 - **PRs merged:** size, time to merge, and the issues each one closes
