@@ -1258,7 +1258,12 @@ def render_period(j: Journal, kind: str, label: str, weeks: list[str]) -> Path:
     return out
 
 
+RECENT_WEEKS = 5
+
 INDEX_CSS = r"""
+.years-wrap{margin:0}
+h2.section{margin:24px 0 10px}
+td.hl{max-width:520px}
 .years{display:grid;grid-template-columns:repeat(auto-fill,minmax(340px,1fr));gap:16px}
 .years .card{margin:0}
 .years h2{font-size:24px;margin:0 0 6px}
@@ -1292,10 +1297,15 @@ def render_index(j: Journal) -> Path:
     quarters = sorted(p.stem for p in (wdir / "quarterly").glob("*.html"))
     years = sorted(p.stem for p in (wdir / "yearly").glob("*.html"))
     metrics: dict[str, dict] = {}
+    headline: dict[str, str] = {}
+    partial: set[str] = set()
     for w in weekly:
         d = j.load_week(w)
         if d:
             metrics[w] = week_metrics(d, j.tz)
+            headline[w] = (d.get("summary") or {}).get("headline", "")
+            if d.get("partial"):
+                partial.add(w)
 
     def qsum(q: str, k: str) -> int:
         return sum(sum(metrics[w]["daily"][k]) for w in metrics if quarter_of_week(w) == q)
@@ -1316,7 +1326,21 @@ def render_index(j: Journal) -> Path:
         B.append('<section class="card"><h2>Activity by quarter</h2>'
                  '<div id="c-overview" class="chart"></div>'
                  '<p class="muted">Click a bar to open that year.</p></section>')
-    B.append('<div class="years">')
+    recent = sorted(metrics)[-RECENT_WEEKS:][::-1]
+    if recent:
+        rows = []
+        for w in recent:
+            m = metrics[w]
+            since, until = week_bounds(w)
+            name = link(f"weekly/{w}.html", w) + (' <span class="chip">partial</span>' if w in partial else "")
+            hl = esc(headline.get(w) or "") or '<span class="muted">No summary yet</span>'
+            nums = "".join(f'<td class="n">{num(m[k])}</td>' for k in ("prs_merged", "reviews", "comments"))
+            rows.append(f'<tr><td>{name}</td><td class="muted">{since:%d %b} – {until:%d %b}</td>'
+                        f'<td class="hl">{hl}</td>{nums}</tr>')
+        B.append(f'<section class="card"><h2>Recent weeks</h2><table><tr><th>Week</th><th>Dates</th>'
+                 f'<th>Headline</th><th class="n">Merged</th><th class="n">Reviews</th><th class="n">Comments</th></tr>'
+                 + "".join(rows) + "</table></section>")
+    B.append('<h2 class="section">Years</h2><div class="years">')
     for y in reversed(all_years):
         ys = _summary_of(j.root / "data" / "yearly" / f"{y}.json")
         ym = [metrics[w] for w in metrics if w.startswith(y)]
