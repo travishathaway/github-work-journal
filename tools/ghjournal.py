@@ -61,6 +61,14 @@ except ImportError:  # pragma: no cover
 
 SCHEMA = 2
 API = "https://api.github.com"
+PROJECT_URL = "https://github.com/travishathaway/github-work-journal"
+GITHUB_ICON = ('<svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true" fill="currentColor"><path d="M8 0C3.58 0 0 '
+               '3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94'
+               '-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52'
+               '.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 '
+               '2.2.82.64-.18 1.32-.27 2-.27.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56'
+               '.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55'
+               '.38A8.01 8.01 0 0 0 16 8c0-4.42-3.58-8-8-8z"/></svg>')
 DEFAULT_PLOTLY = "https://cdn.jsdelivr.net/npm/plotly.js-dist-min@4.3.1/plotly.min.js"
 CLOSING_RE = re.compile(
     r"\b(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?)\s+((?:[\w.-]+/[\w.-]+)?#\d+)",
@@ -842,6 +850,9 @@ td.n,th.n{text-align:right;font-variant-numeric:tabular-nums;white-space:nowrap}
 .add{color:var(--good)}.del{color:var(--bad)}
 .qgrid{display:grid;grid-template-columns:repeat(auto-fit,minmax(230px,1fr));gap:12px}
 .qgrid .card{margin:0}
+.made-with{display:inline-flex;align-items:center;gap:6px;color:var(--ink-2)}
+.made-with:hover{color:var(--accent)}
+.made-with svg{flex:none}
 .about-link{display:inline-flex;align-items:center;gap:6px;font-weight:600}
 .about-link .q{display:inline-flex;align-items:center;justify-content:center;width:18px;height:18px;border-radius:50%;
 border:1.5px solid var(--accent);font-size:12px;line-height:1}
@@ -927,7 +938,7 @@ PAGE = """<!DOCTYPE html>
 <style>__CSS__</style>
 <script src="__PLOTLY__"></script>
 </head><body><div class="wrap">
-<nav class="top">__NAV__<span class="sp"></span><button class="theme" id="theme" type="button">Light / dark</button></nav>
+<nav class="top">__NAV__<span class="sp"></span><a class="made-with" href="__PROJECT__" title="How these reports are generated">__ICON__Made with github-work-journal</a><button class="theme" id="theme" type="button">Light / dark</button></nav>
 __BODY__
 <footer>Generated __GENERATED__ by ghjournal from GitHub activity. Counts cover GitHub activity visible to the token used__SCOPE__.__ABOUT__</footer>
 </div>
@@ -966,6 +977,7 @@ def page(title: str, nav: str, body: str, charts: list[dict], plotly_src: str, s
     gen = dt.datetime.now().strftime("%d %b %Y %H:%M")
     return (PAGE.replace("__TITLE__", esc(title)).replace("__CSS__", CSS + extra_css)
             .replace("__PLOTLY__", esc(plotly_src)).replace("__NAV__", nav)
+            .replace("__PROJECT__", PROJECT_URL).replace("__ICON__", GITHUB_ICON)
             .replace("__BODY__", body).replace("__GENERATED__", gen)
             .replace("__ABOUT__", f' <a href="{esc(about)}">How these numbers are calculated</a>.' if about else "")
             .replace("__SCOPE__", esc(scope)).replace("__DATA__", data).replace("__JS__", JS))

@@ -274,6 +274,7 @@ def main():
                        ("../index.html", "about.html")):
         assert f'href="{href}"' in (pj / rel_).read_text(), rel_
     assert "How this report is calculated" in (pj / "reports/about.html").read_text()
+    assert "Made with github-work-journal" in (pj / "reports/index.html").read_text()  # header credit link
     page = (pj / "reports/weekly/2026-W51.html").read_text()
     assert "Reduces failed payments" in page and "@" not in re.sub(r"<(script|style).*?</\1>", "", page, flags=re.S)
     assert "acme · Weekly report" in page
