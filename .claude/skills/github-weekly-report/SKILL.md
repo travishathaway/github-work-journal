@@ -8,6 +8,7 @@ description: Build the user's weekly GitHub work report. Collects a week of PRs,
 This skill turns one ISO week (Monday–Sunday) of the user's GitHub activity into:
 - `<profile>/data/weekly/<YYYY>-W<NN>.json`: the raw activity plus a written `summary`
 - `<profile>/reports/weekly/<YYYY>-W<NN>.html`: a styled report with Plotly charts
+- `<profile>/reports/about.html`: an "About these reports" page explaining how every number is calculated; every report links to it, and `render` rebuilds it automatically
 
 Both files are saved in the profile's folder inside the user's data directory (see step 1). The sibling skill `github-review-report` uses that archive later to build quarterly and year-in-review reports.
 

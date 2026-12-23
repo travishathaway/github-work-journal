@@ -165,6 +165,11 @@ class Journal:
         """The data directory's page listing every profile."""
         return self.root.parent / "index.html"
 
+    @property
+    def about_page(self) -> Path:
+        """The "how this report is calculated" page every report of this profile links to."""
+        return self.root / "reports" / "about.html"
+
     def load_week(self, week: str) -> dict | None:
         p = self.week_data(week)
         return json.loads(p.read_text()) if p.exists() else None
@@ -837,6 +842,10 @@ td.n,th.n{text-align:right;font-variant-numeric:tabular-nums;white-space:nowrap}
 .add{color:var(--good)}.del{color:var(--bad)}
 .qgrid{display:grid;grid-template-columns:repeat(auto-fit,minmax(230px,1fr));gap:12px}
 .qgrid .card{margin:0}
+.about-link{display:inline-flex;align-items:center;gap:6px;font-weight:600}
+.about-link .q{display:inline-flex;align-items:center;justify-content:center;width:18px;height:18px;border-radius:50%;
+border:1.5px solid var(--accent);font-size:12px;line-height:1}
+.about dt{font-weight:600;margin-top:14px}.about dd{margin:2px 0 0}
 footer{margin-top:34px;font-size:12px;color:var(--ink-2)}
 @media print{nav.top .theme{display:none}.card,.tile{break-inside:avoid}}
 """
@@ -920,7 +929,7 @@ PAGE = """<!DOCTYPE html>
 </head><body><div class="wrap">
 <nav class="top">__NAV__<span class="sp"></span><button class="theme" id="theme" type="button">Light / dark</button></nav>
 __BODY__
-<footer>Generated __GENERATED__ by ghjournal from GitHub activity. Counts cover GitHub activity visible to the token used__SCOPE__.</footer>
+<footer>Generated __GENERATED__ by ghjournal from GitHub activity. Counts cover GitHub activity visible to the token used__SCOPE__.__ABOUT__</footer>
 </div>
 <script type="application/json" id="report-data">__DATA__</script>
 <script>__JS__</script>
@@ -948,12 +957,17 @@ def load_custom_css(data_dir: Path, config: dict) -> str:
 
 
 def page(title: str, nav: str, body: str, charts: list[dict], plotly_src: str, scope: str,
-         extra_css: str = "") -> str:
-    data = json.dumps({"charts": charts}, ensure_ascii=False).replace("</", "<\\/")
+         extra_css: str = "", about: str = "") -> str:
+    """`about` is the relative URL of the About page; when given, the nav and footer link to it."""
+    if about:
+        nav = (nav + " · " if nav else "") + (
+            f'<a class="about-link" href="{esc(about)}"><span class="q">?</span>How this is calculated</a>')
+    data =json.dumps({"charts": charts}, ensure_ascii=False).replace("</", "<\\/")
     gen = dt.datetime.now().strftime("%d %b %Y %H:%M")
     return (PAGE.replace("__TITLE__", esc(title)).replace("__CSS__", CSS + extra_css)
             .replace("__PLOTLY__", esc(plotly_src)).replace("__NAV__", nav)
             .replace("__BODY__", body).replace("__GENERATED__", gen)
+            .replace("__ABOUT__", f' <a href="{esc(about)}">How these numbers are calculated</a>.' if about else "")
             .replace("__SCOPE__", esc(scope)).replace("__DATA__", data).replace("__JS__", JS))
 
 
@@ -1107,7 +1121,8 @@ def render_week(j: Journal, week: str) -> Path:
 
     out.parent.mkdir(parents=True, exist_ok=True)
     out.write_text(page(f"{week} · {j.title}", " · ".join(nav), "\n".join(B), charts,
-                        j.plotly_src, scope_text(d["orgs"], d["repos"], bool(d.get("include_private"))), j.custom_css))
+                        j.plotly_src, scope_text(d["orgs"], d["repos"], bool(d.get("include_private"))), j.custom_css,
+                        about=rel(out, j.about_page)))
     return out
 
 
@@ -1273,7 +1288,8 @@ def render_period(j: Journal, kind: str, label: str, weeks: list[str]) -> Path:
 
     out.parent.mkdir(parents=True, exist_ok=True)
     out.write_text(page(f"{label} · {j.title}", " · ".join(nav), "\n".join(B), charts,
-                        j.plotly_src, scope_text(orgs, repos, any(d.get('include_private') for _, d in datas if d)), j.custom_css))
+                        j.plotly_src, scope_text(orgs, repos, any(d.get('include_private') for _, d in datas if d)), j.custom_css,
+                        about=rel(out, j.about_page)))
     return out
 
 
@@ -1384,7 +1400,8 @@ def render_index(j: Journal) -> Path:
     B.append(f"<style>{INDEX_CSS}</style>")
     out.parent.mkdir(parents=True, exist_ok=True)
     out.write_text(page(f"{j.title} · reports", nav, "\n".join(B), charts, j.plotly_src,
-                        scope_text(j.orgs, j.repos, any_private), j.custom_css))
+                        scope_text(j.orgs, j.repos, any_private), j.custom_css,
+                        about=rel(out, j.about_page)))
     return out
 
 
@@ -1415,7 +1432,124 @@ def render_root_index(store: Store) -> Path:
         B.append("".join(card) + "</section>")
     store.root.mkdir(parents=True, exist_ok=True)
     out.write_text(page("Work journal", "", "\n".join(B), [], cfg.get("plotly_src", DEFAULT_PLOTLY), "",
-                        load_custom_css(store.root, cfg)))
+                        load_custom_css(store.root, cfg), about="about.html"))
+    return out
+
+
+# =========================================================================== #
+# About page: how every number is calculated
+# =========================================================================== #
+ABOUT_METRICS = [
+    ("PRs merged", "Pull requests you authored that were merged during the week (GitHub search "
+     "<code>is:pr author:YOU merged:WEEK</code>). Each counts in the week it was merged, whenever it was opened."),
+    ("Lines changed", "Additions and deletions summed over those merged PRs, as GitHub reports them for the PR "
+     "(generated or vendored files are included)."),
+    ("Median time to merge", "For each merged PR, the hours from when it was opened to when it was merged; the "
+     "median of those. Not shown when nothing merged."),
+    ("Reviews", "Reviews you submitted on other people's PRs, in the week each review was submitted. Approvals, "
+     "change requests and review-only comments each count once per submitted review. Reviews of your own PRs "
+     "are excluded."),
+    ("PRs reviewed", "The number of distinct PRs those reviews were on. The tile reads “Reviews on N PRs”."),
+    ("Comments", "Every comment you wrote, counted one by one, in the week it was written. This includes "
+     "conversation comments on issues and PRs (including your own) and inline review comments on PR code. The text "
+     "of a review summary is part of the review, not a separate comment."),
+    ("Threads", "The number of issues and PRs those comments were on. The tile reads “Comments in N "
+     "threads”."),
+    ("People supported", "Distinct other people whose PRs you reviewed or whose issues and PRs you commented on. "
+     "You are never counted. On quarter and year pages this is the number of distinct people across all weeks, "
+     "not the sum of the weekly figures."),
+    ("Repos touched", "Distinct repositories with a merged PR, a review, a comment, or an issue you opened or "
+     "closed. Weekly pages also count repos where you only had an open PR, so a week's number can be slightly "
+     "higher than the same repos counted on a quarter or year page."),
+    ("Issues", "Issues you opened that week, plus issues assigned to you that were closed that week."),
+    ("In progress", "Your open PRs that had any activity during the week. They are listed but are not part of "
+     "the charts or totals."),
+]
+
+ABOUT_CHARTS = [
+    ("Activity by day", "Merged PRs, reviews, comments and issues (opened and closed) per day. Each action is "
+     "placed on the day of its own timestamp in the profile's timezone."),
+    ("Where the work went", "The same actions grouped by repository, for the ten busiest repos on a week "
+     "(twelve on a quarter or year)."),
+    ("Week by week and the activity calendar", "Quarter and year pages stack each week's actions. Weeks that "
+     "were never collected show as empty and are labelled “not collected”, so a gap in a chart may be a "
+     "gap in the data. The year calendar shows all actions per day."),
+    ("Change vs previous", "A quarter page compares its totals with the previous quarter when that quarter has "
+     "been collected."),
+]
+
+ABOUT_LIMITS = [
+    "Counts are raw activity, not a measure of quality, effort or impact. A one-line comment counts the same as a "
+    "long design discussion, and a tiny PR counts the same as a large one.",
+    "Only what the collection token could see is counted. By default that means public repositories only; "
+    "private activity is excluded unless the owner chose to include it, and pages that include it say so.",
+    "Only the profile's orgs and repos are counted. Activity elsewhere on GitHub does not appear.",
+    "Not counted: GitHub Discussions, commit comments, reactions, pushes without a PR, and review requests that "
+    "were never answered.",
+    "Threads are found through GitHub search, which returns at most 1,000 results per query. The collection log "
+    "warns when a week reaches that limit.",
+    "Bots are not treated specially, but only comments written by your own account are counted.",
+    "A week still in progress is marked “partial” and its numbers can change when it is collected again.",
+]
+
+
+def _about_dl(rows: list[tuple[str, str]]) -> str:
+    return "<dl>" + "".join(f"<dt>{esc(t)}</dt><dd>{d}</dd>" for t, d in rows) + "</dl>"
+
+
+def about_body(j: Journal | None = None) -> list[str]:
+    """The About page content. With a profile, it also states that profile's scope, timezone and visibility."""
+    B = ['<p class="eyebrow">' + (f"{esc(j.title)} · " if j else "") + "About these reports</p>",
+         "<h1>How this report is calculated</h1>",
+         '<p class="sub">Every number is a count of GitHub activity, computed by code from the GitHub API. '
+         "The written headlines and highlights are the only parts a person or an AI wrote.</p>"]
+    if j:
+        scope = ", ".join(j.orgs + j.repos) or "all public activity"
+        B.append('<section class="card"><h2>This profile</h2>' + _about_dl([
+            ("Account", esc(j.user or "not set")),
+            ("Scope", f"{esc(scope)}. Nothing outside it is counted."),
+            ("Timezone", f"{esc(str(j.tz))}. Days and weeks start and end at midnight in this zone."),
+            ("Visibility", "Public activity only, unless a page says <strong>INCLUDES PRIVATE ACTIVITY</strong> "
+                           "in its footer."),
+        ]) + "</section>")
+    B.append('<section class="card"><h2>Where the data comes from</h2>'
+             "<p>For each week the collector asks GitHub which pull requests, reviews, comments and issues belong "
+             "to your account, then checks each review and comment against its own timestamp. Search results are "
+             "only a way to find candidates: a review or comment counts in the week it was actually written, even "
+             "if its thread was active in other weeks. The results are saved as JSON next to the reports and every "
+             "page is rendered from that saved data, so re-rendering never changes a number.</p></section>")
+    B.append('<section class="card"><h2>Weeks, quarters and years</h2>'
+             "<p>Weeks are ISO weeks, Monday to Sunday. A week belongs to the quarter and year that contain its "
+             "Thursday, so a week straddling New Year sits in whichever year holds most of its days. Quarter and "
+             "year figures are sums of the weekly figures, except people and repos, which are distinct counts.</p>"
+             "</section>")
+    B.append('<section class="card"><h2>What each number means</h2>' + _about_dl(ABOUT_METRICS) + "</section>")
+    B.append('<section class="card"><h2>Charts and tables</h2>' + _about_dl(ABOUT_CHARTS) + "</section>")
+    B.append('<section class="card"><h2>Written summaries</h2>'
+             "<p>Headlines, highlights, impact notes and the quarter and year narratives are written from a text "
+             "digest of the collected data, usually by Claude. They are interpretation, not measurement. If a "
+             "sentence and a number disagree, trust the number and the linked PRs.</p></section>")
+    B.append('<section class="card"><h2>What these numbers do not tell you</h2><ul class="clean">'
+             + "".join(f"<li>{x}</li>" for x in ABOUT_LIMITS) + "</ul></section>")
+    return B
+
+
+def render_about(j: Journal) -> Path:
+    out = j.about_page
+    out.parent.mkdir(parents=True, exist_ok=True)
+    out.write_text(page(f"About · {j.title}", link(rel(out, j.index_page), "All reports"),
+                        '<div class="about">' + "\n".join(about_body(j)) + "</div>", [], j.plotly_src,
+                        scope_text(j.orgs, j.repos), j.custom_css))
+    return out
+
+
+def render_root_about(store: Store) -> Path:
+    cfg = store.config
+    out = store.root / "about.html"
+    out.parent.mkdir(parents=True, exist_ok=True)
+    out.write_text(page("About these reports", link("index.html", "All profiles"),
+                        '<div class="about">' + "\n".join(about_body()) + "</div>", [],
+                        cfg.get("plotly_src", DEFAULT_PLOTLY), "", load_custom_css(store.root, cfg)))
     return out
 
 
@@ -1716,6 +1850,7 @@ def render_profile(j: Journal, args) -> list[Path]:
     else:
         written += [render_week(j, w) for w in resolve_weeks(args, j) if j.week_data(w).exists()]
     written.append(render_index(j))
+    written.append(render_about(j))
     return written
 
 
@@ -1727,6 +1862,7 @@ def cmd_render(args) -> int:
     for j in select_journals(args, store):
         written += render_profile(j, args)
     written.append(render_root_index(store))
+    written.append(render_root_about(store))
     for p in dict.fromkeys(written):
         log(f"wrote {p}")
     return 0

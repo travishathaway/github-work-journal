@@ -258,7 +258,7 @@ def main():
     args = ["render", "-d", str(out), "--all", "2026"] + (["--plotly-src", plotly] if plotly else [])
     gj.main(args)  # one profile: chosen automatically
     html_files = list(pj.rglob("*.html"))
-    assert len(html_files) == 52 + 4 + 1 + 1, len(html_files)  # weeks W01-W52, 4 quarters, year, reports/index.html
+    assert len(html_files) == 52 + 4 + 1 + 1 + 1, len(html_files)  # weeks W01-W52, 4 quarters, year, reports/index.html, reports/about.html
     idx = (pj / "reports/index.html").read_text()
     assert "2026 in review" in idx and 'href="yearly/2026.html"' in idx and "c-overview" in idx
     assert "Recent weeks" in idx and idx.count('href="weekly/2026-W') == 5 and 'href="weekly/2026-W51.html"' in idx
@@ -267,6 +267,13 @@ def main():
     assert gj.fix_newlines({"a": ["x\\ny", "p\\n\\nq"]}) == {"a": ["x\ny", "p\n\nq"]}
     assert 'href="../index.html"' in (pj / "reports/weekly/2026-W51.html").read_text()  # "All reports"
     assert 'href="../../index.html"' in idx  # "All profiles" -> <data dir>/index.html
+    # every page links to the About page, and the About page exists in the right place
+    assert (pj / "reports/about.html").exists() and (out / "about.html").exists()
+    for rel_, href in (("reports/index.html", "about.html"), ("reports/weekly/2026-W51.html", "../about.html"),
+                       ("reports/quarterly/2026-Q4.html", "../about.html"), ("reports/yearly/2026.html", "../about.html"),
+                       ("../index.html", "about.html")):
+        assert f'href="{href}"' in (pj / rel_).read_text(), rel_
+    assert "How this report is calculated" in (pj / "reports/about.html").read_text()
     page = (pj / "reports/weekly/2026-W51.html").read_text()
     assert "Reduces failed payments" in page and "@" not in re.sub(r"<(script|style).*?</\1>", "", page, flags=re.S)
     assert "acme · Weekly report" in page

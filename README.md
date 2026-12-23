@@ -54,6 +54,7 @@ ghjournal-data/
     data/quarterly/2026-Q4.json       quarterly summary
     data/yearly/2026.json             year-in-review summary
     reports/index.html                overview: a chart, the last 5 weeks and one card per year
+    reports/about.html                "How this is calculated" page linked from every report
     reports/weekly/2026-W51.html
     reports/quarterly/2026-Q4.html
     reports/yearly/2026.html
@@ -98,7 +99,9 @@ python tools/ghjournal.py render -p work --all 2026            # every week, qua
 python tools/ghjournal.py render --all-profiles                 # refresh every profile's pages and indexes
 python tools/test_ghjournal.py                                  # offline test with a synthetic year
 ```
-`render` always rebuilds the profile's `reports/index.html` and the data directory's `index.html`.
+`render` always rebuilds the profile's `reports/index.html` and `reports/about.html`, and the data directory's `index.html` and `about.html`.
+
+Every page links to the About page ("? How this is calculated" in the top bar, and again in the footer). It explains the week and timezone rules, what each tile and chart counts, the profile's scope and public-only setting, and what the numbers do not measure. The text lives in `ABOUT_METRICS`, `ABOUT_CHARTS` and `ABOUT_LIMITS` in `tools/ghjournal.py`, so when you change how something is collected or counted, update it there too.
 
 ## Custom styling
 Reports use a built-in look with light and dark modes. To restyle them, point `custom_css` in `config.json` (or in a single profile) at a CSS file. A relative path is resolved against the data directory, for example `"custom_css": "themes/mine.css"`. The file is inlined after the built-in styles in every page, so a single report file keeps its styling when sent on its own, and it can override the colour variables (`--page`, `--surface`, `--ink`, `--accent`, `--s1` to `--s4`, and so on), fonts and spacing. Because the file lives in the data directory, personal or branded styling stays out of this repository. After changing it, run `render --all-profiles --all 2026` to restyle existing pages.
